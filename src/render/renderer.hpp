@@ -1,0 +1,100 @@
+#pragma once
+
+#include "../core/document.hpp"
+#include "camera.hpp"
+#include "text_renderer.hpp"
+#include "tile_manager.hpp"
+
+#include <GL/glew.h>
+
+#include <array>
+#include <cstddef>
+#include <string>
+#include <vector>
+
+namespace gme::render {
+
+struct RenderState {
+  bool showBaseMap = true;
+  bool showOtherRoutes = true;
+  bool showCenterline = true;
+  bool showBoundaries = true;
+  bool showNodes = true;
+  bool laneSelected = false;
+  int selectedNode = -1;
+  std::vector<int> selectedNodes;
+  bool boxSelecting = false;
+  float boxX0 = 0.0F;
+  float boxY0 = 0.0F;
+  float boxX1 = 0.0F;
+  float boxY1 = 0.0F;
+};
+
+class Renderer {
+ public:
+  Renderer();
+  ~Renderer();
+
+  Renderer(const Renderer&) = delete;
+  Renderer& operator=(const Renderer&) = delete;
+
+  void resize(int framebufferWidth, int framebufferHeight);
+  // Releases OpenGL resources; call while the context is still current.
+  void shutdown();
+  void render(const Document& document, const Camera& camera, const RenderState& state,
+              const std::string& statusText = {}, const std::string& helpText = {},
+              const std::string& inputText = {}, const std::string& shortcutText = {},
+              const std::string& routeText = {});
+
+ private:
+  using Color = std::array<float, 4>;
+  struct Vertex {
+    float x;
+    float y;
+  };
+  struct TileVertex {
+    float x;
+    float y;
+    float u;
+    float v;
+  };
+
+  void initializeGraphics();
+  void releaseGraphics();
+  void drawBaseMap(const Camera& camera);
+  void drawDocument(const Document& document, const Camera& camera,
+                    const RenderState& state);
+  void drawWorldPolyline(const std::vector<Vec2>& points, const Camera& camera,
+                         float width, const Color& color);
+  void drawScreenPolyline(const std::vector<Vec2>& points, float width,
+                          const Color& color);
+  void drawCircle(Vec2 center, float radius, const Color& color);
+  void drawRect(float x, float y, float width, float height, const Color& color);
+  void drawAttributeMarkers(const std::vector<GeoPoint>& points, const Camera& camera,
+                            float alpha);
+  void drawPoiMarkers(const Document& document, const Camera& camera);
+  void drawDiamond(Vec2 center, float radius, const Color& color);
+  void drawSolid(const std::vector<Vertex>& vertices, const Color& color);
+  void drawTextBlock(const std::string& text, float x, float y, float height,
+                     const Color& color);
+  void drawPanel(const std::string& text, float rightMargin, float topMargin,
+                 float pixelHeight, bool bottomAnchored);
+
+  int width_ = 0;
+  int height_ = 0;
+  TileManager tileManager_;
+  TextRenderer textRenderer_;
+
+  GLuint solidProgram_ = 0;
+  GLuint tileProgram_ = 0;
+  GLuint solidVertexArray_ = 0;
+  GLuint solidVertexBuffer_ = 0;
+  GLuint tileVertexArray_ = 0;
+  GLuint tileVertexBuffer_ = 0;
+  int solidViewportUniform_ = -1;
+  int solidColorUniform_ = -1;
+  int tileViewportUniform_ = -1;
+  int tileTextureUniform_ = -1;
+};
+
+}  // namespace gme::render

@@ -1,0 +1,553 @@
+# 开发与调试指南（IDE / 命令行）
+
+适用工程：`src/local/tools/gps_map_editor`（原生 C++17，无 Qt，OpenGL + GLFW）。
+本机约定：
+
+- 系统未安装 `cmake`，使用工程自带的 `.deps/root/usr/bin/cmake`。
+- 依赖库在 `.deps/root/usr`；`CMakeLists.txt` 已把该目录加入 `CMAKE_PREFIX_PATH`，并写入 `RUNPATH`，因此 **运行生成的可执行文件不需要设置 `LD_LIBRARY_PATH`**，但 **运行本地 cmake 需要**。
+- 调试器：`/usr/bin/gdb`。IDE：`/snap/bin/code`（VS Code）。无 `lldb`、无 `ninja`。
+- GUI 需要 `DISPLAY`；纯命令行调试请把断点放在业务函数，不要停留在每帧渲染/事件循环里。
+
+工程根目录记为：
+
+```bash
+cd /home/wayne/.cache/awtest/ws/autoware/src/local/tools/gps_map_editor
+```
+
+---
+
+## 1. 构建（Debug / Release）
+
+```bash
+cd src/local/tools/gps_map_editor
+export LD_LIBRARY_PATH="$PWD/.deps/root/usr/lib/x86_64-linux-gnu"   # 仅供本地 cmake 使用
+
+# Debug（调试用，带 -g）
+.deps/root/usr/bin/cmake -S . -B build-debug -DCMAKE_BUILD_TYPE=Debug
+.deps/root/usr/bin/cmake --build build-debug -j4
+
+# Release（日常运行）
+.deps/root/usr/bin/cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+.deps/root/usr/bin/cmake --build build -j4
+```
+
+产物：
+
+| 文件 | 说明 |
+| --- | --- |
+| `build-debug/gps_map_editor` | GUI 主程序 |
+| `build-debug/gme_core_tests` | 核心与格式测试 |
+| `build-debug/compile_commands.json` | IDE 智能提示所需的编译数据库 |
+
+运行：
+
+```bash
+./build-debug/gps_map_editor /path/to/track.csv
+./build-debug/gme_core_tests
+.deps/root/usr/bin/ctest --test-dir build-debug --output-on-failure
+```
+
+---
+
+## 2. IDE 进入工程
+
+### 2.1 VS Code（已安装）
+
+1. 打开目录：`code /home/wayne/.cache/awtest/ws/autoware/src/local/tools/gps_map_editor`。
+2. 安装扩展 `ms-vscode.cpptools`（C/C++）。无需 CMake Tools；若要安装 CMake Tools，请在设置中把 `cmake.cmakePath` 指向 `.deps/root/usr/bin/cmake`，并为其终端环境注入上面的 `LD_LIBRARY_PATH`。
+3. 新建 `.vscode/c_cpp_properties.json`，让 IntelliSense 直接读编译数据库：
+
+```json
+{
+  "configurations": [
+    {
+      "name": "Linux",
+      "compileCommands": "${workspaceFolder}/build-debug/compile_commands.json",
+      "cppStandard": "c++17",
+      "intelliSenseMode": "linux-gcc-x64"
+    }
+  ],
+  "version": 4
+}
+```
+
+4. 新建 `.vscode/tasks.json`（`Ctrl+Shift+B` 一键 Debug 构建）：
+
+```json
+{
+  "version": "2.0.0",
+  "options": {
+    "env": {
+      "LD_LIBRARY_PATH": "${workspaceFolder}/.deps/root/usr/lib/x86_64-linux-gnu"
+    }
+  },
+  "tasks": [
+    {
+      "label": "cmake configure (debug)",
+      "type": "shell",
+      "command": "${workspaceFolder}/.deps/root/usr/bin/cmake",
+      "args": ["-S", ".", "-B", "build-debug", "-DCMAKE_BUILD_TYPE=Debug"],
+      "problemMatcher": []
+    },
+    {
+      "label": "build (debug)",
+      "type": "shell",
+      "command": "${workspaceFolder}/.deps/root/usr/bin/cmake",
+      "args": ["--build", "build-debug", "-j4"],
+      "dependsOn": "cmake configure (debug)",
+      "group": { "kind": "build", "isDefault": true },
+      "problemMatcher": ["$gcc"]
+    }
+  ]
+}
+```
+
+5. 新建 `.vscode/launch.json`，按 `F5` 分步调试：
+
+```json
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "调试 gps_map_editor",
+      "type": "cppdbg",
+      "request": "launch",
+      "program": "${workspaceFolder}/build-debug/gps_map_editor",
+      "args": [
+        "/home/wayne/.trae-cn/attachments/772d226e-d6d0-48fd-bbc9-ae4fb68dd664_312_cargo_01.csv"
+      ],
+      "cwd": "${workspaceFolder}",
+      "stopAtEntry": false,
+      "externalConsole": false,
+      "MIMode": "gdb",
+      "miDebuggerPath": "/usr/bin/gdb",
+      "environment": [
+        { "name": "GME_TILE_URL", "value": "https://tile.openstreetmap.org/{z}/{x}/{y}.png" }
+      ],
+      "preLaunchTask": "build (debug)",
+      "setupCommands": [
+        { "text": "-enable-pretty-printing", "ignoreFailures": true },
+        { "text": "set pagination off", "ignoreFailures": true }
+      ]
+    },
+    {
+      "name": "调试核心测试",
+      "type": "cppdbg",
+      "request": "launch",
+      "program": "${workspaceFolder}/build-debug/gme_core_tests",
+      "args": [],
+      "cwd": "${workspaceFolder}",
+      "stopAtEntry": false,
+      "externalConsole": false,
+      "MIMode": "gdb",
+      "miDebuggerPath": "/usr/bin/gdb",
+      "preLaunchTask": "build (debug)"
+    }
+  ]
+}
+```
+
+调试时常用面板：左侧“运行和调试”看调用栈与变量；“断点”面板可加条件断点（右键断点 → 编辑条件，例如 `i == 500`）。
+
+### 2.2 CLion
+
+1. `File → Open` 选择 `gps_map_editor` 目录（含 `CMakeLists.txt`）。
+2. CLion 自带 CMake，无需本机 cmake；本工程会自动把 `.deps/root/usr` 加入前缀路径，直接 Reload 即可解析依赖。
+3. `Settings → Build, Execution, Deployment → CMake`：把 `Build type` 设为 `Debug`；若提示找不到编译器，确认使用系统 `g++`。
+4. 运行/调试目标选 `gps_map_editor`，在 `Run → Edit Configurations` 的 `Program arguments` 填 CSV 路径，`Working directory` 设为工程根。
+5. 底图源可用环境变量覆盖：在配置的 `Environment variables` 中加 `GME_TILE_URL=...`。
+
+### 2.3 其他编辑器
+
+任意支持 `compile_commands.json` 的 LSP（clangd 等）都可用：
+
+```bash
+export LD_LIBRARY_PATH="$PWD/.deps/root/usr/lib/x86_64-linux-gnu"
+.deps/root/usr/bin/cmake -S . -B build-debug -DCMAKE_BUILD_TYPE=Debug -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
+```
+
+---
+
+## 3. 命令行分步调试（gdb）
+
+### 3.1 启动
+
+```bash
+cd src/local/tools/gps_map_editor
+gdb --args ./build-debug/gps_map_editor "/home/wayne/.trae-cn/attachments/772d226e-d6d0-48fd-bbc9-ae4fb68dd664_312_cargo_01.csv"
+```
+
+进入 gdb 后依次输入：
+
+```gdb
+set pagination off
+break gme::app::Application::run
+run
+bt
+next
+step
+continue
+```
+
+### 3.2 关键断点位置
+
+| 目的 | 断点 |
+| --- | --- |
+| 程序入口 | `gme::app::Application::run`（[application.cpp](file:///home/wayne/.cache/awtest/ws/autoware/src/local/tools/gps_map_editor/src/app/application.cpp#L76-L76)） |
+| 文本命令解析 | `gme::app::Application::executeCommand`（[application.cpp](file:///home/wayne/.cache/awtest/ws/autoware/src/local/tools/gps_map_editor/src/app/application.cpp#L393-L393)） |
+| 鼠标点选/框选 | `gme::app::Application::handleMouseButton`（[application.cpp](file:///home/wayne/.cache/awtest/ws/autoware/src/local/tools/gps_map_editor/src/app/application.cpp#L513-L513)） |
+| 拖动节点 | `gme::app::Application::handleCursor`（[application.cpp](file:///home/wayne/.cache/awtest/ws/autoware/src/local/tools/gps_map_editor/src/app/application.cpp#L584-L584)） |
+| 插点 / 删点 | `gme::app::Application::insertPointAt`、`deleteSelection` |
+| XY 与航向重算 | `gme::recomputeDerived`（[geometry.cpp](file:///home/wayne/.cache/awtest/ws/autoware/src/local/tools/gps_map_editor/src/core/geometry.cpp#L107-L107)） |
+| 航向计算 | `gme::azimuthDegrees`（[geometry.cpp](file:///home/wayne/.cache/awtest/ws/autoware/src/local/tools/gps_map_editor/src/core/geometry.cpp#L15-L15)） |
+| 去重 / 重采样 / 平滑 | `gme::removeDuplicatePoints`、`gme::resampleByArcLength`、`gme::chaikin` |
+| 文件分发 | `gme::openDocument`、`gme::saveDocument`（[document_io.cpp](file:///home/wayne/.cache/awtest/ws/autoware/src/local/tools/gps_map_editor/src/io/document_io.cpp#L20-L32)） |
+| OSM 读写 | `gme::writeOsm`（[osm_io.cpp](file:///home/wayne/.cache/awtest/ws/autoware/src/local/tools/gps_map_editor/src/io/osm_io.cpp#L299-L299)）、`gme::readOsm` |
+| 瓦片请求 | `gme::render::TileManager::fetch`、`processCompleted`、`visibleTiles`（[tile_manager.cpp](file:///home/wayne/.cache/awtest/ws/autoware/src/local/tools/gps_map_editor/src/render/tile_manager.cpp#L283-L283)） |
+
+按文件行号下断点也可，例如：
+
+```gdb
+break src/core/geometry.cpp:107
+```
+
+### 3.3 常用 gdb 命令
+
+| 命令 | 作用 |
+| --- | --- |
+| `run` / `r` | 启动程序 |
+| `next` / `n` | 单步跳过（不进入函数） |
+| `step` / `s` | 单步进入函数 |
+| `finish` | 运行到当前函数返回 |
+| `continue` / `c` | 继续到下一个断点 |
+| `bt` | 打印调用栈（`bt 5` 只看 5 层） |
+| `frame N` / `f N` | 切换到栈帧 N |
+| `print 表达式` / `p` | 求值，如 `p document.routes[document.activeRoute].width` |
+| `p document.routes[document.activeRoute].centerline.size()` | 查看点数（需 STL pretty-printer） |
+| `p document.routes[document.activeRoute].centerline[0]` | 查看首点经纬度与 XY |
+| `watch document_.routes[document_.activeRoute].centerline.size()` | 监视变量变化 |
+| `info breakpoints` | 列出断点 |
+| `condition 1 i == 500` | 给 1 号断点加条件 |
+| `delete 1` | 删除 1 号断点 |
+| `disable 1` / `enable 1` | 禁用/启用 |
+| `thread apply all bt` | 所有线程调用栈（排查瓦片线程） |
+| `set var document_.routes[document_.activeRoute].width = 4.0` | 运行时修改变量 |
+
+容器类观察技巧：先 `p document_.routes[document_.activeRoute].centerline.size()`，若未加载 pretty-printer，可 `p document_.routes[document_.activeRoute].centerline._M_impl._M_start[0]` 或用 `frame` + 局部变量查看。
+
+### 3.4 批处理（可脚本化，便于 CI/复现）
+
+```bash
+gdb -batch \
+  -ex 'set pagination off' \
+  -ex 'break gme::app::Application::run' \
+  -ex run \
+  -ex 'bt 3' \
+  -ex 'print argc' \
+  --args ./build-debug/gps_map_editor /path/to/track.csv
+```
+
+本机已实测输出断点命中信息与 `main → Application::run` 调用栈。
+
+### 3.5 分步调试核心算法（无需 GUI）
+
+```bash
+gdb --args ./build-debug/gme_core_tests
+```
+
+```gdb
+break gme::recomputeDerived
+break testUploadedSample
+run
+next
+p document.routes[document.activeRoute].centerline[0].x
+p document_.routes[document_.activeRoute].centerline[0].y
+```
+
+`testUploadedSample` 可直接验证上传轨迹：1100 点、约 549.34 m、首点 XY 为 0。
+
+### 3.6 内存与未定义行为检查
+
+```bash
+export LD_LIBRARY_PATH="$PWD/.deps/root/usr/lib/x86_64-linux-gnu"
+.deps/root/usr/bin/cmake -S . -B build-asan -DCMAKE_BUILD_TYPE=Debug \
+  -DCMAKE_CXX_FLAGS="-fsanitize=address,undefined -fno-omit-frame-pointer"
+.deps/root/usr/bin/cmake --build build-asan -j4
+ASAN_OPTIONS=detect_leaks=1 ./build-asan/gme_core_tests
+```
+
+### 3.7 断点场景速查
+
+1. **首点 XY 不是 0**
+   `break gme::recomputeDerived` → 查看 `document.origin.valid`、`document.routes[document.activeRoute].centerline[0]`；确认导入时已固定原点。
+2. **正北航向显示 360°**
+   `break gme::azimuthDegrees` → 查看 `dx/dy`；实现已把 `>= 360 - 1e-6` 归一为 0。
+3. **`:set` / `:dedup` 报错**
+   `break Application::executeCommand` → `next` 逐步看 `tokens`、`valueOf()`、`parseNumber()` 分支。
+4. **OSM 导出后无法加载**
+   `break gme::writeOsm` → 查看 `document.routes[document.activeRoute].width`、`direction`、`centerline.size()`；导出后用 Lanelet2 校验：
+   ```bash
+   docker exec aw_dev bash -lc 'source /opt/ros/jazzy/setup.bash >/dev/null; python3 - <<PY
+   import lanelet2
+   proj = lanelet2.projection.LocalCartesianProjector(lanelet2.io.Origin(31.1505116022, 121.7800600107))
+   m = lanelet2.io.load("/tmp/gme_out2/lanelet2_map.osm", proj)
+   print(len(list(m.laneletLayer)), len(list(m.laneletLayer)[0].centerline))
+   PY'
+   ```
+5. **底图不显示**
+   `break gme::render::TileManager::fetch`，同时确认 `GME_TILE_URL`；`~/.cache/gps_map_editor/tiles/<z>/<x>/<y>.png` 有文件说明下载成功，无文件则是网络/URL 问题。断网时界面显示灰色占位属预期。
+6. **退出崩溃**
+   `break gme::render::Renderer::shutdown` 与 `TileManager::shutdown`，确认释放发生在 `glfwDestroyWindow` 之前。
+
+### 3.8 本地/离线瓦片调试
+
+`GME_TILE_URL` 支持任意 XYZ 模板：
+
+```bash
+GME_TILE_URL='https://tile.openstreetmap.org/{z}/{x}/{y}.png' ./build-debug/gps_map_editor track.csv
+```
+
+用已缓存瓦片做离线源（缓存目录本身就是 `z/x/y.png`）：
+
+```bash
+python3 -m http.server 8766 --directory ~/.cache/gps_map_editor/tiles
+GME_TILE_URL='http://127.0.0.1:8766/{z}/{x}/{y}.png' ./build-debug/gps_map_editor track.csv
+```
+
+首次运行后缓存为空，需先有一次可联网的成功下载，或手工把测试瓦片按 `z/x/y.png` 放入该目录。
+
+### 3.9 GUI 调试注意事项
+
+- 需要图形会话；纯 SSH 无 `DISPLAY` 时无法建窗，会输出 `failed to create window (is a display available?)`。
+- 程序优先使用 X11（兼容 GLEW）；在 Wayland 会话下会通过 XWayland 运行。
+- 事件循环单线程：在 `render`、`drawBaseMap` 等每帧函数下断点会非常频繁，建议改用条件断点或只在业务函数下断。
+- 调试退出流程时注意：`Renderer::shutdown()` 必须在 GL 上下文仍有效时执行，先于 `glfwDestroyWindow`。
+
+---
+
+## 4. 提交前验证清单
+
+```bash
+cd src/local/tools/gps_map_editor
+export LD_LIBRARY_PATH="$PWD/.deps/root/usr/lib/x86_64-linux-gnu"
+.deps/root/usr/bin/cmake --build build-debug -j4
+.deps/root/usr/bin/ctest --test-dir build-debug --output-on-failure
+./build-debug/gps_map_editor /path/to/track.csv   # 手动检查底图、编辑、撤销、导出
+```
+
+2026年12月10日
+wayne@wayne-NUC:~$ cd /home/wayne/.cache/awtest/ws/autoware/src/local/tools/gps_map_editor
+wayne@wayne-NUC:~/.cache/awtest/ws/autoware/src/local/tools/gps_map_editor$ cd src/local/tools/gps_map_editor
+bash: cd: src/local/tools/gps_map_editor: 没有那个文件或目录
+wayne@wayne-NUC:~/.cache/awtest/ws/autoware/src/local/tools/gps_map_editor$ ls
+CMakeLists.txt  build  build-debug  docs  shaders  src  tests
+wayne@wayne-NUC:~/.cache/awtest/ws/autoware/src/local/tools/gps_map_editor$ ./build-debug/gps_map_editor /path/to/track.csv
+wayne@wayne-NUC:~/.cache/awtest/ws/autoware/src/local/tools/gps_map_editor$ ./build-debug/gme_core_tests
+all tests passed
+wayne@wayne-NUC:~/.cache/awtest/ws/autoware/src/local/tools/gps_map_editor$ ./build-debug/gps_map_editor "/home/wayne/.trae-cn/attachments/772d226e-d6d0-48fd-bbc9-ae4fb68dd664_312_cargo_01.csv"
+
+---
+
+## 5. 多线路与点位属性（自定义地图）
+
+### 5.1 GUI 常驻快捷键面板
+
+窗口右下角常驻显示快捷键定义，右上角显示线路列表（`*` 表示当前编辑线路），不再需要先按 F1。F1 仍可展开完整帮助。
+
+| 快捷键 | 功能 |
+| --- | --- |
+| `1` / `2` / `3` | 给选中点切换 停车点 / 闸机 / 机位等待 |
+| `4` / `5` | 给选中点切换 可换道开始 / 可换道结束 |
+| `6` / `7` | 给选中点切换 卸货点 / 充电点 |
+| `[` / `]` | 切换上一条 / 下一条线路 |
+| `Ctrl+Shift+O` | 导入一条轨迹为新的独立线路 |
+| `Ctrl+M` | 把所有线路按最近端点拼接为一条 |
+| `R` | 显示 / 隐藏非当前线路 |
+| `Ctrl+O` / `Ctrl+S` | 打开 / 保存自定义地图（`.geojson` / `.json`） |
+| `Ctrl+Shift+S` | 另存为 |
+| `Ctrl+E` / `Ctrl+Shift+E` | 导出 Lanelet2 OSM（全部线路）/ 导出当前线路 CSV |
+| 左键 / 拖动 / 双击线段 | 选点 / 移动点 / 插入点 |
+| 右键拖动 / 滚轮 / `+` `-` | 平移 / 以光标为中心缩放 / 以屏幕中心缩放 |
+| 框选 + `Delete` | 批量删除点 |
+| `Ctrl+Z` / `Ctrl+Y` | 撤销 / 重做当前线路 |
+| `:` 或 `/` | 打开命令输入 |
+
+属性可叠加：同一个点可同时是「停车点 + 闸机」。再次按同一数字键会取消该属性。属性以彩色圆环绘制在线路点上，颜色依次对应上表 1–7。
+
+### 5.2 多线路组织
+
+- **分别编辑**：先 `Ctrl+O` 打开作业线路，再 `Ctrl+Shift+O` 导入充电线路；两条线路可能重叠，互不影响。用 `[` / `]` 切换当前线路，只有当前线路可编辑，其他线路以淡色显示。
+- **拼接**：`Ctrl+M` 将所有线路按最近端点自动拼接（保留当前线路方向，必要时反转被拼接线路）。也可用 `:merge <序号>` 只合并指定线路。
+- **命名/分类**：`:route name 作业线路`、`:route kind charge`；线路列表会显示名称与类型。
+- **删除线路**：`:route delete <序号>`（至少保留一条）。
+
+### 5.3 命令补充
+
+```text
+:attr stop|gate|berth_wait|lane_change_start|lane_change_end|unload|charge
+:attr clear            清除选中点全部属性
+:attr list             列出可用属性名
+:route list            列出线路
+:route <序号>          切换当前线路
+:route name <文本>     重命名当前线路
+:route kind <文本>     设置当前线路类型（如 work / charge）
+:route delete <序号>   删除线路
+:merge <序号>          把指定线路拼接到当前线路
+:stitch                拼接全部线路
+:import <路径>         导入轨迹为新线路
+```
+
+### 5.4 自定义地图格式
+
+保存的 `.geojson` 仍是标准 FeatureCollection，但包含多条 `role=lane` 的 Feature：
+
+```json
+{
+  "type": "FeatureCollection",
+  "schemaVersion": 2,
+  "activeRoute": 0,
+  "origin": {"latitudeDeg": 31.15, "longitudeDeg": 121.78, "elevation": 0, "valid": true},
+  "features": [
+    {
+      "type": "Feature",
+      "properties": {
+        "role": "lane", "id": 1, "name": "work", "kind": "work",
+        "width": 3.5, "speedLimitKph": 30, "direction": "forward",
+        "predecessorIds": [], "successorIds": [],
+        "pointAttributes": [[], ["stop", "gate"], ["unload"]]
+      },
+      "geometry": {"type": "LineString", "coordinates": [[121.78, 31.15], [121.78001, 31.15]]}
+    }
+  ]
+}
+```
+
+`pointAttributes` 与 `coordinates` 按下标一一对应，空数组表示该点无属性。旧版单线路 GeoJSON（含 `rawTrack` + `lane`）仍可打开。OSM 导出会把每条线路写成一个独立 lanelet。
+
+### 5.5 快速验证
+
+```bash
+cd src/local/tools/gps_map_editor
+export LD_LIBRARY_PATH="$PWD/.deps/root/usr/lib/x86_64-linux-gnu"
+.deps/root/usr/bin/cmake --build build-debug -j4
+.deps/root/usr/bin/ctest --test-dir build-debug --output-on-failure
+./build-debug/gps_map_editor "/home/wayne/.trae-cn/attachments/772d226e-d6d0-48fd-bbc9-ae4fb68dd664_312_cargo_01.csv"
+```
+
+手工检查顺序：
+
+1. 窗口右下角出现快捷键面板，右上角出现 `routes (1)` 列表。
+2. 框选若干轨迹点，按 `1`，点旁出现红色属性环；再按 `1` 属性消失。
+3. 按 `Ctrl+Shift+O` 导入同一 CSV（或另一条轨迹），右上角线路数变为 2；用 `[` / `]` 切换，按 `R` 可隐藏其他线路。
+4. 按 `Ctrl+S` 保存为 `custom_map.geojson`，重新打开后线路数、当前线路、点位属性均保留。
+5. 按 `Ctrl+M` 后线路数变为 1，轨迹按最近端点连接。
+6. `Ctrl+E` 导出 OSM，Lanelet2 可加载且 lanelet 数量等于线路数。
+
+### 5.6 rtk_demos YAML 格式（主保存格式）
+
+编辑器现在以 `local-rtk/rtk_demos` 的航点 YAML 作为**默认保存格式**：导入任意轨迹（CSV / GeoJSON / OSM）后按 `Ctrl+S`，默认路径会落到源文件同目录的 `map.yaml`。`.yaml` / `.yml` 也可直接打开。
+
+参考样例：[example_waypoints.yaml](file:///home/wayne/.cache/awtest/ws/autoware/src/local-rtk/rtk_demos/maps/example_waypoints.yaml) 与 [demo_waypoints.yaml](file:///home/wayne/.cache/awtest/ws/autoware/src/local-rtk/rtk_demos/maps/demo_waypoints.yaml)。
+
+```yaml
+format_version: "1.0"
+name: stage2_example
+projection:
+  type: enu
+  origin:
+    latitude: 31.230400     # 单位：度
+    longitude: 121.473700
+    altitude: 4.0           # 单位：米
+pois:
+  - id: parking_start
+    type: parking            # parking | gate_wait | ...
+    frame: local             # local -> x,y ; geo -> latitude,longitude
+    segment_id: egress_parking
+    x: 0.0
+    y: 0.0
+    yaw_deg: 90.0            # 可选
+    gate_id: left            # 可选（gate_wait）
+    note: "起点停车位"        # 可选（中文会原样往返，仅 GUI 文本暂不渲染）
+segments:
+  - id: egress_parking
+    direction: forward       # forward | reverse（reverse 映射到 Backward）
+    speed_limit_mps: 1.0     # 注意是米/秒，读写时按 ×3.6 换算 speedLimitKph
+    frame: local
+    points:
+      - {x: 0.0, y: 0.0}     # 支持 flow 与 block 两种点写法
+```
+
+字段约定 / 注意事项：
+
+- 坐标为相对 `projection.origin` 的 ENU 局部米（`x`=东，`y`=北）。读取时由 x/y 反算经纬度，保存时写出 x/y。
+- `direction` 的取值是 `forward` / `reverse`（**不是** `backward`）；`reverse` 与编辑器的 `LaneDirection::Backward` 互转。
+- 限速字段是 `speed_limit_mps`（米/秒），与 `Lane::speedLimitKph` 按 3.6 换算。
+- POI 独立于线路点存在，通过 `segment_id` 关联；`frame: geo` 的 POI 用经纬度，`frame: local` 的用 x/y。读写均忠实往返。
+- 解析器为该 schema 子集的最小实现，支持 block / flow 点、`#` 注释、引号标量、以及“序列项与父键同级”的写法。实现见 [yaml_io.cpp](file:///home/wayne/.cache/awtest/ws/autoware/src/local/tools/gps_map_editor/src/io/yaml_io.cpp)。
+- GeoJSON 仍可通过 `Ctrl+Shift+S` 指定 `.geojson` 扩展名保存/打开，CSV / OSM 导出链路不变。
+
+### 5.7 地图动态加载 / 切换
+
+编辑器是单文档模型，运行时可随时打开或切换地图，切换后相机视图会自动重新框选到新轨迹。
+
+| 操作 | 入口 | 行为 |
+| --- | --- | --- |
+| 替换式打开 | `Ctrl+O` → 输入路径 → Enter | 整体替换当前文档（`document_`），重置当前线路 / 撤销栈 / 选中，然后 `fitView()` 自动居中到新轨迹 |
+| 追加导入 | `Ctrl+Shift+O` → 输入路径 → Enter | 不替换当前文档，把新文件的线路追加进来，新线路自动成为当前线路 |
+| 命令行启动 | `./build-debug/gps_map_editor <path>` | 启动时直接打开该文件 |
+| 切换 OSM lanelet | `:lane <lanelet id>` | 在已打开的 OSM 文件内切换到指定 lanelet（同文件重开） |
+| 命令追加导入 | `:import <path>` | 等价于 `Ctrl+Shift+O` |
+
+实现：[application.cpp `openPath` / `importPath`](file:///home/wayne/.cache/awtest/ws/autoware/src/local/tools/gps_map_editor/src/app/application.cpp#L423-L466)、[fitView](file:///home/wayne/.cache/awtest/ws/autoware/src/local/tools/gps_map_editor/src/app/application.cpp#L917-L923)、[document_io.cpp 分发](file:///home/wayne/.cache/awtest/ws/autoware/src/local/tools/gps_map_editor/src/io/document_io.cpp)。
+
+注意事项：
+
+- **底图不随地图切换而重新配置**：底图是 WebMercator 全球瓦片（`B` 键开关），会随视图平移 / 缩放自动拉取对应区域瓦片，因此切到任意经纬度的地图都能正确显示该区域。瓦片源由环境变量 `GME_TILE_URL` 控制（见 VERIFICATION 步骤 12），与当前打开哪张地图无关。
+- **单文档、无 tab**：没有多文档并排或最近文件缩略图切换器；切换靠手输路径或命令行。
+- **当前限制（规划中）**：替换式打开（`Ctrl+O`）在当前文档有未保存修改时**不会提示**，会直接覆盖。后续计划加 dirty 标记 + 切换前确认，以及 `:recent` 最近文件列表快速切换。在那之前，切换前请先 `Ctrl+S` 存盘。
+
+### 5.8 POI 图形化编辑（规划，待实现）
+
+> 本节记录方案，尚未实现；落地后将操作部分迁移到 VERIFICATION.md。
+
+现状：POI（兴趣点，来自 rtk_demos YAML 的 `pois`）已能**加载 → 渲染（菱形标记 + id 文字）→ 忠实往返保存**，但 GUI 内尚不能增删改。数据模型见 [document.hpp `Poi`](file:///home/wayne/.cache/awtest/ws/autoware/src/local/tools/gps_map_editor/src/core/document.hpp)。
+
+#### 5.8.1 鼠标操作（第 1 步，图形化骨架）
+
+复用现有轨迹点编辑的鼠标交互基础设施（[application.cpp](file:///home/wayne/.cache/awtest/ws/autoware/src/local/tools/gps_map_editor/src/app/application.cpp) 的 `handleMouseButton` / `handleCursor` / `nodeAt`）：
+
+- **选中**：左键点击 POI 菱形标记 → 选中。新增 `poiAt(screen)` 命中测试（仿 `nodeAt`，遍历 `document_.pois` 算屏幕距离 ≤ 拾取半径），选中态存 `selectedPoi_`。
+- **拖拽移动**：选中后左键拖拽 → 改 POI 坐标。local 帧改 `x/y` 后用 `EnuConverter` 同步经纬度，geo 帧反之（reader 里已有这套换算，抽成 `recomputePoiDerived(Poi&, origin)` 复用）。
+- **新建**：`P` 键进入"放置 POI"模式 → 左键点击地图 → 在该坐标建默认 POI（`type=parking, frame=local`）。
+- **删除**：选中后按 `Delete` 删除。
+- **高亮**：渲染器 `drawPoiMarkers` 接收选中索引，给选中 POI 画高亮环。
+
+#### 5.8.2 字段编辑（第 2 步，复用底部输入行）
+
+**不新做弹窗**：编辑器所有文本输入都走窗口底部的常驻输入行（`inputPrompt_ + inputBuffer_`，见 [application.cpp:140-144](file:///home/wayne/.cache/awtest/ws/autoware/src/local/tools/gps_map_editor/src/app/application.cpp#L140-L144)），已支持光标、`Backspace/Delete`、`Ctrl+V` 粘贴、`ESC` 取消、`Enter` 提交。POI 字段编辑复用这一行：
+
+- 选中 POI → 按 `Enter`：底部行显示 `poi <id> type [parking]: `（当前值预填在方括号），输入新值回车提交，`ESC` 取消。
+- 多字段（`type` / `frame` / `segment_id` / `yaw` / `gate_id` / `note`）：用 `Tab` 切到下一字段，或按数字键 `1`–`6` 直接选字段（与现有属性面板 `1`–`7` 同构）。
+- 也可始终走命令：选中后按 `:` 自动带入 `:poi set <id> type=`，补值回车。
+
+命令族（扩展 `executeCommand`，与 `:route` 同构，带 `before` 快照回滚）：
+
+```
+:poi list                  列出全部 POI
+:poi select <id>           选中
+:poi delete <id>           删除
+:poi set <id> type=.. frame=.. segment_id=.. yaw=.. gate_id=.. note=..
+:poi here id=.. type=..    在当前光标位置新建
+```
+
+#### 5.8.3 可点击属性卡片（第 3 步，可选，后续评估）
+
+选中 POI 后在其旁绘制浮动属性卡片，点击字段进入行内编辑。需新增「面板矩形布局 + 点击命中 + 行内文本编辑」控件体系，成本较高，待前两步跑通再评估。
+
+#### 5.8.4 前置依赖
+
+- **撤销栈**：`LaneHistory` 目前只跟踪当前 lane 的快照，routes 增删和 pois 编辑不进 undo/redo。POI 编辑需独立的 `pois` 向量快照栈（不动现有 lane history），或把 history 升级为存整个 Document。
+- **新建默认 frame**：跟随文档用 `local`（写 x/y，与 segments 一致）。
+- **切换地图前未保存提示**：见 5.7，若常用动态切换建议一并补上，避免丢编辑。
+
+

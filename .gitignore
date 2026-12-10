@@ -1,0 +1,15 @@
+# Build outputs
+build/
+build-debug/
+build-*/
+cmake-build-*/
+
+# Local third-party dependency tree (cmake + prebuilt libs)
+.deps/
+
+# Editor / OS noise
+*.o
+*.a
+*.so
+*.swp
+.DS_Store

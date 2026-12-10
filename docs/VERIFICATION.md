@@ -1,0 +1,459 @@
+# 分步验证指南（当前实现状态）
+
+本文按“从构建到导出、再到 Autoware 加载”的顺序，给出每一步的**操作命令**、**可见预期**和**失败排查**。
+所有命令默认从工程根目录执行：
+
+```bash
+cd /home/wayne/.cache/awtest/ws/autoware/src/local/tools/gps_map_editor
+export LD_LIBRARY_PATH="$PWD/.deps/root/usr/lib/x86_64-linux-gnu"   # 仅本地 cmake 需要
+mkdir -p /tmp/gme_verify
+SAMPLE="/home/wayne/.trae-cn/attachments/772d226e-d6d0-48fd-bbc9-ae4fb68dd664_312_cargo_01.csv"
+```
+
+注意：上传的 CSV 位于只读附件目录。**先在步骤 7 把工程另存到 `/tmp/gme_verify/map.geojson`**，后续导出会默认落在 `/tmp/gme_verify/`，否则写只读目录会报错。
+
+---
+
+## 步骤 1：构建与自动测试
+
+```bash
+.deps/root/usr/bin/cmake -S . -B build-debug -DCMAKE_BUILD_TYPE=Debug
+.deps/root/usr/bin/cmake --build build-debug -j4
+.deps/root/usr/bin/ctest --test-dir build-debug --output-on-failure
+./build-debug/gme_core_tests
+```
+
+预期：
+
+- 构建输出 `[100%] Built target gps_map_editor`。
+- CTest 显示 `100% tests passed`。
+- 直接运行测试输出 `all tests passed`（测试内部校验 ENU 往返、首点 XY、航向、去重/重采样/平滑、撤销、原点稳定、三种格式往返、样本 1100 点/549.34 m）。
+
+失败排查：本地 cmake 报缺 `librhash`/`libjsoncpp` 时，确认已导出 `LD_LIBRARY_PATH`。
+
+---
+
+## 步骤 2：启动并导入轨迹
+
+需要图形会话（有 `DISPLAY`）：
+
+```bash
+./build-debug/gps_map_editor "$SAMPLE"
+```
+
+预期：
+
+- 打开窗口，轨迹自动缩放到视野内。
+- 顶部状态栏类似：
+  `routes 1 | active #1 312_cargo_01 [work] | 1100 pts | length 549.34 m | width 3.50 m | speed 30.00 kph | forward`
+- 橙色线为当前可编辑线路，浅蓝为左右边界，白点为节点。
+- 底图：当前网络无法访问 OSM，瓦片区域显示灰色占位属**预期**（见步骤 12/13）。
+
+按 `B` 可隐藏/显示底图，按 `R` 隐藏/显示其他线路，按 `F` 重新适应视野。
+
+---
+
+## 步骤 3：验证首点 XY 与航向
+
+1. 左键点击最开头的节点（变红）。
+2. 查看状态栏第二行：
+
+```
+selected #0 x 0.00 y 0.00 az <0~360>
+```
+
+预期：`x`、`y` 都是 `0.00`（首点即原点）；`az` 在 0–360 之间且与轨迹起始方向一致。
+
+3. 再点最后一个节点，`x/y` 非零，`y` 应随轨迹总体走向变化，`az` 不应出现 360.0（正北归一为 0）。
+
+对应实现：[recomputeDerived](file:///home/wayne/.cache/awtest/ws/autoware/src/local/tools/gps_map_editor/src/core/geometry.cpp#L107-L107)、[azimuthDegrees](file:///home/wayne/.cache/awtest/ws/autoware/src/local/tools/gps_map_editor/src/core/geometry.cpp#L15-L15)。
+
+---
+
+## 步骤 4：编辑交互
+
+每做完一项都可按 `Ctrl+Z` 恢复，再做下一项。
+
+| 操作 | 观察点 | 预期 |
+| --- | --- | --- |
+| 按住节点拖动 | 状态栏 selected 行 | `x/y/az` 实时变化，松开后形变保留 |
+| 在线段上双击 | 状态栏消息 + 点数 | 消息 `point inserted`，`... pts` 加 1 |
+| 空白处按住左键拖出矩形 | 状态栏消息 | 松开后显示 `N points selected`，范围内节点变红 |
+| 按 `Delete` | 状态栏消息 | `points deleted`，点数减少 |
+| 框选全部点后按 `Delete` | 状态栏 | 拒绝删除并提示 `cannot delete every point` |
+| 右键拖动 / 滚轮 | 视图 | 平移 / 以光标为中心缩放（状态栏 `zoom` 数值同步变化） |
+| `+` / `-` | 视图 | 以屏幕中心缩放，滚轮不可用时可用 |
+| `Ctrl+Z` / `Ctrl+Y` | 状态栏消息 | `undo` / `redo`，图形与点数同步回退/前进 |
+
+对应实现：[handleMouseButton](file:///home/wayne/.cache/awtest/ws/autoware/src/local/tools/gps_map_editor/src/app/application.cpp#L513-L513)、[handleCursor](file:///home/wayne/.cache/awtest/ws/autoware/src/local/tools/gps_map_editor/src/app/application.cpp#L584-L584)、[insertPointAt](file:///home/wayne/.cache/awtest/ws/autoware/src/local/tools/gps_map_editor/src/app/application.cpp#L664-L664)。
+
+---
+
+## 步骤 5：文本命令与轨迹处理
+
+按 `:`（即 `Shift+;`）或 `/` 打开底部输入行，输入命令（**不带冒号**），Enter 执行，Esc 取消。
+
+建议按下列顺序逐条验证，每条执行后观察状态栏：
+
+| 命令 | 预期 |
+| --- | --- |
+| `set width=4 speed=20 direction=forward` | 状态栏 `width 4.00 m`、`speed 20.00 kph`、`forward` |
+| `resample spacing=2.0` | 点数变为 **276**（549.34 m 按 2 m 重采样），起点/终点不变 |
+| `smooth iterations=1` | 点数翻倍：接上一步（276 点）为 **552**；若直接对 1100 点平滑则为 2200 |
+| `dedup distance=0.05` | 点数不变（原始采样间距约 0.5 m，无 5 cm 内重复点） |
+| `resample spacing=0` | 报错 `resample spacing must be positive`，点数不变 |
+| `help` | 显示快捷键帮助（等价 `F1`） |
+
+所有成功命令都会写入撤销栈，`Ctrl+Z` 可逐步回退；失败命令不改变数据。
+
+对应实现：[executeCommand](file:///home/wayne/.cache/awtest/ws/autoware/src/local/tools/gps_map_editor/src/app/application.cpp#L393-L393)、[geometry.cpp](file:///home/wayne/.cache/awtest/ws/autoware/src/local/tools/gps_map_editor/src/core/geometry.cpp)。
+
+---
+
+## 步骤 6：撤销 / 重做完整性
+
+1. 连续执行步骤 5 的 3 条成功的修改命令。
+2. 连按 `Ctrl+Z` 三次：每次点数/属性应精确回到上一步，最终回到 `1100 pts`、`width 3.50`。
+3. 连按 `Ctrl+Y` 三次：恢复到最新状态。
+4. 在撤销状态下再执行一条新命令，然后按 `Ctrl+Y`：应无变化（新修改清空重做栈）。
+
+对应实现：[history.hpp](file:///home/wayne/.cache/awtest/ws/autoware/src/local/tools/gps_map_editor/src/core/history.hpp)。
+
+---
+
+## 步骤 7：保存 / 重载 GeoJSON 工程
+
+1. `Ctrl+Shift+S`，输入 `/tmp/gme_verify/map.geojson`，Enter。
+2. 状态栏出现 `saved /tmp/gme_verify/map.geojson`。
+3. 检查文件结构：
+
+```bash
+python3 - <<'PY'
+import json
+d = json.load(open('/tmp/gme_verify/map.geojson'))
+print('schema', d['schemaVersion'], 'features', len(d['features']), 'active', d['activeRoute'])
+print('roles', [f['properties']['role'] for f in d['features']])
+lane = d['features'][0]
+print({k: lane['properties'][k] for k in ('id','name','kind','width','speedLimitKph','direction')})
+print('lane_points', len(lane['geometry']['coordinates']))
+print('attrs_sample', lane['properties']['pointAttributes'][:3])
+print('origin', d['origin'])
+PY
+```
+
+预期：`schema 2`、`features 1`、`roles ['lane']`、`lane_points` 与界面点数一致、`pointAttributes` 长度与点数一致（无属性时为 `[]`）、`origin.valid True`。
+
+4. `Ctrl+O`，输入同一路径，Enter：点数、宽度、限速、方向与保存前一致。
+
+对应实现：[geojson_io.cpp](file:///home/wayne/.cache/awtest/ws/autoware/src/local/tools/gps_map_editor/src/io/geojson_io.cpp)。
+
+---
+
+## 步骤 7b：加载并重存 rtk_demos YAML（主保存格式）
+
+1. 启动并直接打开样例：
+
+```bash
+cd src/local/tools/gps_map_editor
+export LD_LIBRARY_PATH="$PWD/.deps/root/usr/lib/x86_64-linux-gnu"
+./build-debug/gps_map_editor "/home/wayne/.cache/awtest/ws/autoware/src/local-rtk/rtk_demos/maps/example_waypoints.yaml"
+```
+
+2. 预期：窗口内渲染 3 段折线与 3 个菱形 POI 标记（带 id 文字）；状态栏 origin 有效。
+
+3. 用 Python 核对结构（`python3-yaml` 已安装）：
+
+```bash
+python3 - <<'PY'
+import yaml
+p = "/home/wayne/.cache/awtest/ws/autoware/src/local-rtk/rtk_demos/maps/example_waypoints.yaml"
+d = yaml.safe_load(open(p))
+print('format', d['format_version'], 'name', d['name'])
+print('origin', d['projection']['origin'])
+print('segments', [(s['id'], s['direction'], s['speed_limit_mps'], len(s['points'])) for s in d['segments']])
+print('pois', [(poi['id'], poi['type'], poi.get('frame')) for poi in d['pois']])
+PY
+```
+
+4. 在编辑器里按 `Ctrl+S`：默认路径应为源文件同目录的 `map.yaml`（对 CSV/OSM/GeoJSON 导入的轨迹同样默认 `.yaml`）；另存为 `.geojson` 仍走 GeoJSON。
+
+5. 重新打开重存的 `map.yaml`，确认线路数、方向（`reverse` 段仍为 Backward）、限速、点坐标与 POI 均保留。自动往返由 `testYamlRoundTrip` 与 `testLoadRtkSampleYaml` 覆盖（见步骤 1 的 ctest）。
+
+对应实现：[yaml_io.cpp](file:///home/wayne/.cache/awtest/ws/autoware/src/local/tools/gps_map_editor/src/io/yaml_io.cpp)。
+
+---
+
+## 步骤 8：导出中心线 CSV
+
+1. `Ctrl+Shift+E`，默认路径应为 `/tmp/gme_verify/centerline.csv`，直接 Enter。
+2. 检查：
+
+```bash
+head -3 /tmp/gme_verify/centerline.csv
+wc -l /tmp/gme_verify/centerline.csv
+```
+
+预期：首行为 `latitude,longitude,x,y,azimuth_deg`（任一点带高程时追加 `,ele` 列），行数 = 点位数 + 1；首点 x、y 为 `0,0`。
+
+---
+
+## 步骤 9：导出 Lanelet2 OSM 并检查结构
+
+1. `Ctrl+E`，默认 `/tmp/gme_verify/lanelet2_map.osm`，Enter。
+2. 结构检查（以 1100 点为例）：
+
+```bash
+cd /tmp/gme_verify
+grep -c '<node' lanelet2_map.osm        # 3300 = 3 × 点数
+grep -c '<way' lanelet2_map.osm         # 3
+grep -c '<relation' lanelet2_map.osm    # 1
+grep 'k="type"' lanelet2_map.osm | tail -4
+grep 'k="speed_limit"\|k="one_way"\|k="subtype"' lanelet2_map.osm
+cat map_projector_info.yaml
+```
+
+预期：
+
+- 点数为 `3 × 中心线点数`（左边界、右边界、中心线各一套节点）。
+- 3 个 way：`left`、`right`、`centerline`；1 个 lanelet relation，成员 role 为 `left/right/centerline`。
+- 标签包含 `type=lanelet`、`type=centerline`、`subtype=road`、`one_way=yes`、`speed_limit=30`。
+- `map_projector_info.yaml` 为 `projector_type: LocalCartesian`，`map_origin` 与首点一致。
+
+对应实现：[osm_io.cpp](file:///home/wayne/.cache/awtest/ws/autoware/src/local/tools/gps_map_editor/src/io/osm_io.cpp#L299-L299)。
+
+---
+
+## 步骤 10：用 Lanelet2 库复载导出的地图
+
+把文件送进带 Lanelet2 的容器并解析：
+
+```bash
+docker cp /tmp/gme_verify/lanelet2_map.osm aw_dev:/tmp/lanelet2_map.osm
+docker exec aw_dev bash -lc 'source /opt/ros/jazzy/setup.bash >/dev/null 2>&1; python3 - <<PY
+import lanelet2
+proj = lanelet2.projection.LocalCartesianProjector(
+    lanelet2.io.Origin(31.1505116022, 121.7800600107))
+m = lanelet2.io.load("/tmp/lanelet2_map.osm", proj)
+ll = list(m.laneletLayer)
+print("lanelets", len(ll))
+print("centerline_pts", len(ll[0].centerline), "left", len(ll[0].leftBound), "right", len(ll[0].rightBound))
+print("attrs", dict(ll[0].attributes))
+PY'
+```
+
+预期：`lanelets 1`，中心线点数与导出时一致，属性含 `subtype=road`、`speed_limit=30` 等。
+
+> 上面的原点经纬度取自本样本首点；换数据时用 `head -2 /tmp/gme_verify/map.geojson` 或状态栏中的 `map_origin` 值替换。
+
+---
+
+## 步骤 11（可选）：Autoware 官方 map loader 验证
+
+该步骤用于确认 Autoware 规划链路能真正消费导出地图，需要发布 `MapProjectorInfo`。
+
+1. 把地图送入 `autoware_sim`：
+
+```bash
+docker cp /tmp/gme_verify/lanelet2_map.osm autoware_sim:/tmp/lanelet2_map.osm
+```
+
+2. 在宿主机创建 `/tmp/gme_check.py`（发布投影信息并监听地图话题）：
+
+```python
+import time
+import rclpy
+from rclpy.node import Node
+from rclpy.qos import QoSProfile, DurabilityPolicy, ReliabilityPolicy
+from autoware_map_msgs.msg import MapProjectorInfo, LaneletMapBin
+from geographic_msgs.msg import GeoPoint
+
+rclpy.init()
+node = Node('gme_map_check')
+qos = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL,
+                 reliability=ReliabilityPolicy.RELIABLE)
+publisher = node.create_publisher(MapProjectorInfo, '/map/map_projector_info', qos)
+received = {'count': 0, 'bytes': 0}
+
+def callback(msg):
+    received['count'] += 1
+    received['bytes'] = len(msg.data)
+    print('RECEIVED LaneletMapBin bytes=%d' % len(msg.data), flush=True)
+
+node.create_subscription(LaneletMapBin, '/map/vector_map', callback, qos)
+msg = MapProjectorInfo()
+msg.projector_type = 'LocalCartesian'
+msg.vertical_datum = 'WGS84'
+msg.map_origin = GeoPoint(latitude=31.1505116022, longitude=121.7800600107, altitude=0.0)
+
+end = time.time() + 15
+while time.time() < end:
+    publisher.publish(msg)
+    rclpy.spin_once(node, timeout_sec=0.3)
+print('RESULT lanelet_bins=%d bytes=%d' % (received['count'], received['bytes']), flush=True)
+rclpy.shutdown()
+```
+
+3. 启动 loader 并运行检查：
+
+```bash
+docker cp /tmp/gme_check.py autoware_sim:/tmp/gme_check.py
+docker exec autoware_sim bash -lc 'source /opt/autoware/setup.bash >/dev/null 2>&1;
+ros2 run autoware_map_loader autoware_lanelet2_map_loader --ros-args \
+  --params-file /home/aw/ws/autoware/src/core/autoware_core/map/autoware_map_loader/config/lanelet2_map_loader.param.yaml \
+  -p lanelet2_map_path:=/tmp/lanelet2_map.osm > /tmp/gme_loader.log 2>&1 &
+sleep 2; python3 /tmp/gme_check.py 2>&1 | tail -5;
+echo "--- loader log"; grep -i "load\|error" /tmp/gme_loader.log | tail -5; pkill -f autoware_lanelet2_map_loader; true'
+```
+
+预期：loader 日志包含 `Succeeded to load lanelet2_map. Map is published.`，检查脚本打印 `RESULT lanelet_bins=1 bytes=<非零>`。
+
+已知现象：日志可能出现 `format_version` 缺失警告，Autoware 仍能正常加载；当前样本地图同样没有该标签。
+
+---
+
+## 步骤 12：GIS 底图链路（本地瓦片源）
+
+本机直连 OSM 瓦片服务器会被重置，因此用本地瓦片源验证“下载 → 解码 → 缓存 → 渲染”链路。
+
+1. 生成一个返回 256×256 纯色 PNG 的最小瓦片服务（宿主机执行，保持运行）：
+
+```python
+# 保存为 /tmp/tile_server.py 后运行：python3 /tmp/tile_server.py
+import http.server, zlib, struct
+
+def png():
+    w = h = 256
+    raw = b''.join(b'\x00' + bytes([90, 120, 150]) * w for _ in range(h))
+    def chunk(t, d):
+        c = struct.pack('>I', len(d)) + t + d
+        return c + struct.pack('>I', zlib.crc32(t + d) & 0xffffffff)
+    ihdr = struct.pack('>IIBBBBB', w, h, 8, 2, 0, 0, 0)
+    return (b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', ihdr) +
+            chunk(b'IDAT', zlib.compress(raw, 9)) + chunk(b'IEND', b''))
+
+DATA = png()
+
+class H(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.send_response(200)
+        self.send_header('Content-Type', 'image/png')
+        self.send_header('Content-Length', str(len(DATA)))
+        self.end_headers()
+        self.wfile.write(DATA)
+    def log_message(self, *a):
+        pass
+
+http.server.HTTPServer(('127.0.0.1', 8766), H).serve_forever()
+```
+
+2. 另开终端清空缓存并带本地源启动：
+
+```bash
+cd /home/wayne/.cache/awtest/ws/autoware/src/local/tools/gps_map_editor
+rm -rf ~/.cache/gps_map_editor/tiles
+GME_TILE_URL='http://127.0.0.1:8766/{z}/{x}/{y}.png' timeout 8 ./build-debug/gps_map_editor "$SAMPLE"
+find ~/.cache/gps_map_editor/tiles -name '*.png' | wc -l
+```
+
+预期：窗口内底图变为蓝灰色块（不再全灰）；缓存目录出现约 40 张 `z/x/y.png`（数量随窗口大小与缩放变化）。
+
+3. 验证磁盘缓存可复用：断开本地服务后再启动，底图仍能从缓存显示。
+
+---
+
+## 步骤 13：离线 / 失败占位
+
+不设置 `GME_TILE_URL`，或把它指向不可达地址：
+
+```bash
+GME_TILE_URL='http://127.0.0.1:1/{z}/{x}/{y}.png' timeout 6 ./build-debug/gps_map_editor "$SAMPLE"; echo "exit=$?"
+```
+
+预期：程序不崩溃（`timeout` 返回 124），底图为灰色占位，轨迹与状态栏正常。
+
+---
+
+## 步骤 14：GUI 快捷键面板与点位属性
+
+1. 启动后不做任何操作，检查窗口：
+   - 右下角常驻显示快捷键面板（包含 `1 stop ... 7 charge`、`[ ] route`、`Ctrl+M stitch` 等）。
+   - 右上角显示 `routes (1) active #1`，当前线路前带 `*`。
+   - 按 `F1` 展开完整帮助，再按一次收起。
+2. 框选 2–3 个轨迹点，依次按 `1`、`2`：
+   - 点旁出现红色（停车点）与橙色（闸机）同心属性环。
+   - 状态栏 `attrs:` 后同时列出 `stop gate`，验证属性可叠加。
+3. 再按一次 `1`：红色环消失，`attrs` 只剩 `gate`。
+4. 按 `Ctrl+Z` / `Ctrl+Y`：属性环与状态栏同步回退/恢复。
+5. 用命令验证：`:attr unload` 给选中点加卸货点，`:attr clear` 清空，`:attr list` 列出全部属性名。
+
+对应实现：[document.hpp](file:///home/wayne/.cache/awtest/ws/autoware/src/local/tools/gps_map_editor/src/core/document.hpp)、[application.cpp](file:///home/wayne/.cache/awtest/ws/autoware/src/local/tools/gps_map_editor/src/app/application.cpp)、[renderer.cpp](file:///home/wayne/.cache/awtest/ws/autoware/src/local/tools/gps_map_editor/src/render/renderer.cpp)。
+
+---
+
+## 步骤 15：多线路导入、分别编辑与拼接
+
+1. `Ctrl+Shift+O`，输入同一样本 CSV 路径，Enter：
+   - 右上角变为 `routes (2) active #2`，新线路自动成为当前线路。
+   - 旧线路以淡蓝色显示；按 `R` 可隐藏/显示非当前线路。
+2. 按 `[` / `]` 切换线路，确认只有当前线路显示节点、可拖动和编辑；两条重叠轨迹互不影响。
+3. 分别给两条线路设置属性并 `:route kind charge`、`:route name 充电线`，观察右上角线路列表更新。
+4. `Ctrl+S` 保存为 `/tmp/gme_verify/custom_map.geojson`，再 `Ctrl+O` 重新打开：
+   - 线路数、当前线路、名称、类型、属性均保留。
+5. `Ctrl+M`：线路数变为 1，状态栏显示 `stitched 2 routes into 1`，轨迹按最近端点连接。
+6. `Ctrl+E` 导出 OSM 后检查：`grep -c '<relation'` 应等于导出前的线路数（每条线路一个 lanelet）。
+
+对应实现：[geometry.cpp `stitchPolylines`](file:///home/wayne/.cache/awtest/ws/autoware/src/local/tools/gps_map_editor/src/core/geometry.cpp)、[geojson_io.cpp](file:///home/wayne/.cache/awtest/ws/autoware/src/local/tools/gps_map_editor/src/io/geojson_io.cpp)、[osm_io.cpp](file:///home/wayne/.cache/awtest/ws/autoware/src/local/tools/gps_map_editor/src/io/osm_io.cpp)。
+
+---
+
+## 步骤 16：地图动态加载 / 切换
+
+1. 先打开一张地图（例如 rtk_demos 的 YAML）：
+
+```bash
+cd /home/wayne/.cache/awtest/ws/autoware/src/local/tools/gps_map_editor
+export LD_LIBRARY_PATH="$PWD/.deps/root/usr/lib/x86_64-linux-gnu"
+./build-debug/gps_map_editor "/home/wayne/.cache/awtest/ws/autoware/src/local-rtk/rtk_demos/maps/example_waypoints.yaml"
+```
+
+2. 验证替换式打开 + 视图自动跟随：`Ctrl+O`，输入 demo 路径，Enter：
+   - 窗口内容整体替换为 demo 的 22 段轨迹，右上角线路数更新。
+   - 相机**自动重新框选**到新轨迹范围（`fitView`），轨迹居中显示；按 `F` 可再次手动框选。
+   - 底图（若 `B` 开启）平移到新经纬度区域并自动拉取对应瓦片。
+
+3. 验证追加导入不替换：`Ctrl+Shift+O`，输入同一路径，Enter：
+   - 右上角线路数翻倍（追加而非覆盖），新导入线路成为当前线路。
+   - 按 `[` / `]` 可在原线路与新线路间切换。
+
+4. 验证命令行直接打开 + 同一文件切换 lanelet（OSM）：关闭后用 OSM 路径启动，再 `:lane <id>` 切换到另一个 lanelet，内容更新、视图重框选。
+
+5. 注意（当前限制）：`Ctrl+O` 替换打开时若当前文档有未保存修改**不会提示**，会直接覆盖——切换前请先 `Ctrl+S`。此行为为规划中的改进项（dirty 提示 + `:recent` 最近文件）。
+
+对应实现：[application.cpp `openPath` / `importPath` / `fitView`](file:///home/wayne/.cache/awtest/ws/autoware/src/local/tools/gps_map_editor/src/app/application.cpp)、[document_io.cpp](file:///home/wayne/.cache/awtest/ws/autoware/src/local/tools/gps_map_editor/src/io/document_io.cpp)。
+
+---
+
+## 实现与验证步骤对照
+
+| 计划模块 | 验证步骤 | 关键源码 |
+| --- | --- | --- |
+| 坐标与首点原点 | 步骤 3、1（单测） | `src/core/geo.cpp`、`src/core/geometry.cpp` |
+| 轨迹算法 | 步骤 5、1 | `src/core/geometry.cpp` |
+| 撤销/重做 | 步骤 4、6 | `src/core/history.hpp` |
+| OpenGL 渲染与交互 | 步骤 2、4、12、13 | `src/render/`、`src/app/application.cpp` |
+| 瓦片底图 | 步骤 12、13 | `src/render/tile_manager.cpp` |
+| CSV 适配 | 步骤 8 | `src/io/csv_io.cpp` |
+| GeoJSON 工程 | 步骤 7 | `src/io/geojson_io.cpp` |
+| YAML 格式（主保存格式） | 步骤 7b | `src/io/yaml_io.cpp` |
+| 多线路与拼接 | 步骤 15 | `src/core/geometry.cpp`、`src/io/geojson_io.cpp` |
+| 地图动态加载 / 切换 | 步骤 16 | `src/app/application.cpp`、`src/io/document_io.cpp` |
+| 点位属性 | 步骤 14、15 | `src/core/document.hpp`、`src/app/application.cpp` |
+| GUI 快捷键面板 | 步骤 14 | `src/app/application.cpp`、`src/render/renderer.cpp` |
+| POI 加载 / 渲染 / 往返 | 步骤 7b（编辑 UI 待实现） | `src/core/document.hpp`、`src/io/yaml_io.cpp`、`src/render/renderer.cpp` |
+| Lanelet2 适配 | 步骤 9、10 | `src/io/osm_io.cpp` |
+| Autoware 加载 | 步骤 11 | 导出产物 + `map_projector_info.yaml` |
+
+## 当前已自动验证 / 需人工确认
+
+- 已自动验证（本次实现后实测）：构建、CTest（含多线路 GeoJSON 往返、点位属性往返、线路拼接、多 lanelet OSM 导出、**YAML 往返与 rtk_demos 样例加载/重存**）、GUI 启动、1100 点导入、40 张瓦片下载与缓存、OSM 结构、Lanelet2 复载、Autoware loader 发布、**加载 example_waypoints.yaml / demo_waypoints.yaml 不崩溃且 POI 正常渲染**。
+- 需人工确认（无法脚本化）：拖动/框选/插点的手感、撤销后的视觉一致性、状态栏读数是否与预期逐项吻合、**`Ctrl+O` 切换地图后视图自动居中、`Ctrl+Shift+O` 追加导入线路数变化**。
