@@ -14,12 +14,21 @@
 cd /home/wayne/.cache/awtest/ws/autoware/src/local/tools/gps_map_editor
 ```
 
+## 目录
+
+- [1. 构建（Debug / Release）](#1-构建debug--release)
+- [2. IDE 进入工程](#2-ide-进入工程)
+- [3. 命令行分步调试（gdb）](#3-命令行分步调试gdb)
+- [4. 提交前验证清单](#4-提交前验证清单)
+- [5. 功能与操作手册](#5-功能与操作手册)
+- 逐项验证与预期输出见 [VERIFICATION.md](VERIFICATION.md)
+
 ---
 
 ## 1. 构建（Debug / Release）
 
 ```bash
-cd src/local/tools/gps_map_editor
+cd /home/wayne/.cache/awtest/ws/autoware/src/local/tools/gps_map_editor
 export LD_LIBRARY_PATH="$PWD/.deps/root/usr/lib/x86_64-linux-gnu"   # 仅供本地 cmake 使用
 
 # Debug（调试用，带 -g）
@@ -173,7 +182,7 @@ export LD_LIBRARY_PATH="$PWD/.deps/root/usr/lib/x86_64-linux-gnu"
 ### 3.1 启动
 
 ```bash
-cd src/local/tools/gps_map_editor
+cd /home/wayne/.cache/awtest/ws/autoware/src/local/tools/gps_map_editor
 gdb --args ./build-debug/gps_map_editor "/home/wayne/.trae-cn/attachments/772d226e-d6d0-48fd-bbc9-ae4fb68dd664_312_cargo_01.csv"
 ```
 
@@ -194,15 +203,15 @@ continue
 | 目的 | 断点 |
 | --- | --- |
 | 程序入口 | `gme::app::Application::run`（[application.cpp](file:///home/wayne/.cache/awtest/ws/autoware/src/local/tools/gps_map_editor/src/app/application.cpp#L76-L76)） |
-| 文本命令解析 | `gme::app::Application::executeCommand`（[application.cpp](file:///home/wayne/.cache/awtest/ws/autoware/src/local/tools/gps_map_editor/src/app/application.cpp#L393-L393)） |
-| 鼠标点选/框选 | `gme::app::Application::handleMouseButton`（[application.cpp](file:///home/wayne/.cache/awtest/ws/autoware/src/local/tools/gps_map_editor/src/app/application.cpp#L513-L513)） |
-| 拖动节点 | `gme::app::Application::handleCursor`（[application.cpp](file:///home/wayne/.cache/awtest/ws/autoware/src/local/tools/gps_map_editor/src/app/application.cpp#L584-L584)） |
-| 插点 / 删点 | `gme::app::Application::insertPointAt`、`deleteSelection` |
+| 文本命令解析 | `gme::app::Application::executeCommand`（[application.cpp](file:///home/wayne/.cache/awtest/ws/autoware/src/local/tools/gps_map_editor/src/app/application.cpp#L479-L479)） |
+| 鼠标点选/框选 | `gme::app::Application::handleMouseButton`（[application.cpp](file:///home/wayne/.cache/awtest/ws/autoware/src/local/tools/gps_map_editor/src/app/application.cpp#L727-L727)） |
+| 拖动节点 | `gme::app::Application::handleCursor`（[application.cpp](file:///home/wayne/.cache/awtest/ws/autoware/src/local/tools/gps_map_editor/src/app/application.cpp#L799-L799)） |
+| 插点 / 删点 | `gme::app::Application::insertPointAt`（[application.cpp](file:///home/wayne/.cache/awtest/ws/autoware/src/local/tools/gps_map_editor/src/app/application.cpp#L896-L896)）、`deleteSelection` |
 | XY 与航向重算 | `gme::recomputeDerived`（[geometry.cpp](file:///home/wayne/.cache/awtest/ws/autoware/src/local/tools/gps_map_editor/src/core/geometry.cpp#L107-L107)） |
 | 航向计算 | `gme::azimuthDegrees`（[geometry.cpp](file:///home/wayne/.cache/awtest/ws/autoware/src/local/tools/gps_map_editor/src/core/geometry.cpp#L15-L15)） |
 | 去重 / 重采样 / 平滑 | `gme::removeDuplicatePoints`、`gme::resampleByArcLength`、`gme::chaikin` |
-| 文件分发 | `gme::openDocument`、`gme::saveDocument`（[document_io.cpp](file:///home/wayne/.cache/awtest/ws/autoware/src/local/tools/gps_map_editor/src/io/document_io.cpp#L20-L32)） |
-| OSM 读写 | `gme::writeOsm`（[osm_io.cpp](file:///home/wayne/.cache/awtest/ws/autoware/src/local/tools/gps_map_editor/src/io/osm_io.cpp#L299-L299)）、`gme::readOsm` |
+| 文件分发 | `gme::openDocument`、`gme::saveDocument`（[document_io.cpp](file:///home/wayne/.cache/awtest/ws/autoware/src/local/tools/gps_map_editor/src/io/document_io.cpp#L21-L40)） |
+| OSM 读写 | `gme::writeOsm`（[osm_io.cpp](file:///home/wayne/.cache/awtest/ws/autoware/src/local/tools/gps_map_editor/src/io/osm_io.cpp#L307-L307)）、`gme::readOsm` |
 | 瓦片请求 | `gme::render::TileManager::fetch`、`processCompleted`、`visibleTiles`（[tile_manager.cpp](file:///home/wayne/.cache/awtest/ws/autoware/src/local/tools/gps_map_editor/src/render/tile_manager.cpp#L283-L283)） |
 
 按文件行号下断点也可，例如：
@@ -328,27 +337,20 @@ GME_TILE_URL='http://127.0.0.1:8766/{z}/{x}/{y}.png' ./build-debug/gps_map_edito
 ## 4. 提交前验证清单
 
 ```bash
-cd src/local/tools/gps_map_editor
+cd /home/wayne/.cache/awtest/ws/autoware/src/local/tools/gps_map_editor
 export LD_LIBRARY_PATH="$PWD/.deps/root/usr/lib/x86_64-linux-gnu"
 .deps/root/usr/bin/cmake --build build-debug -j4
 .deps/root/usr/bin/ctest --test-dir build-debug --output-on-failure
 ./build-debug/gps_map_editor /path/to/track.csv   # 手动检查底图、编辑、撤销、导出
 ```
 
-2026年12月10日
-wayne@wayne-NUC:~$ cd /home/wayne/.cache/awtest/ws/autoware/src/local/tools/gps_map_editor
-wayne@wayne-NUC:~/.cache/awtest/ws/autoware/src/local/tools/gps_map_editor$ cd src/local/tools/gps_map_editor
-bash: cd: src/local/tools/gps_map_editor: 没有那个文件或目录
-wayne@wayne-NUC:~/.cache/awtest/ws/autoware/src/local/tools/gps_map_editor$ ls
-CMakeLists.txt  build  build-debug  docs  shaders  src  tests
-wayne@wayne-NUC:~/.cache/awtest/ws/autoware/src/local/tools/gps_map_editor$ ./build-debug/gps_map_editor /path/to/track.csv
-wayne@wayne-NUC:~/.cache/awtest/ws/autoware/src/local/tools/gps_map_editor$ ./build-debug/gme_core_tests
-all tests passed
-wayne@wayne-NUC:~/.cache/awtest/ws/autoware/src/local/tools/gps_map_editor$ ./build-debug/gps_map_editor "/home/wayne/.trae-cn/attachments/772d226e-d6d0-48fd-bbc9-ae4fb68dd664_312_cargo_01.csv"
+完整的功能走查（17 个步骤）见 [VERIFICATION.md](VERIFICATION.md)。
 
 ---
 
-## 5. 多线路与点位属性（自定义地图）
+## 5. 功能与操作手册
+
+本节是编辑器的日常操作说明。逐项验证、预期输出与失败排查见 [VERIFICATION.md](VERIFICATION.md)。
 
 ### 5.1 GUI 常驻快捷键面板
 
@@ -363,7 +365,9 @@ wayne@wayne-NUC:~/.cache/awtest/ws/autoware/src/local/tools/gps_map_editor$ ./bu
 | `Ctrl+Shift+O` | 导入一条轨迹为新的独立线路 |
 | `Ctrl+M` | 把所有线路按最近端点拼接为一条 |
 | `R` | 显示 / 隐藏非当前线路 |
-| `Ctrl+O` / `Ctrl+S` | 打开 / 保存自定义地图（`.geojson` / `.json`） |
+| `B` | 显示 / 隐藏瓦片底图 |
+| `F` | 重新适应视野（fit view） |
+| `Ctrl+O` / `Ctrl+S` | 打开 / 保存地图（默认 `.yaml`；另存可用 `.geojson` / `.json`） |
 | `Ctrl+Shift+S` | 另存为 |
 | `Ctrl+E` / `Ctrl+Shift+E` | 导出 Lanelet2 OSM（全部线路）/ 导出当前线路 CSV |
 | 左键 / 拖动 / 双击线段 | 选点 / 移动点 / 插入点 |
@@ -381,12 +385,15 @@ wayne@wayne-NUC:~/.cache/awtest/ws/autoware/src/local/tools/gps_map_editor$ ./bu
 - **命名/分类**：`:route name 作业线路`、`:route kind charge`；线路列表会显示名称与类型。
 - **删除线路**：`:route delete <序号>`（至少保留一条）。
 
-### 5.3 命令补充
+### 5.3 完整命令清单
 
 ```text
+# 点属性（作用于选中点）
 :attr stop|gate|berth_wait|lane_change_start|lane_change_end|unload|charge
 :attr clear            清除选中点全部属性
 :attr list             列出可用属性名
+
+# 当前线路
 :route list            列出线路
 :route <序号>          切换当前线路
 :route name <文本>     重命名当前线路
@@ -394,10 +401,20 @@ wayne@wayne-NUC:~/.cache/awtest/ws/autoware/src/local/tools/gps_map_editor$ ./bu
 :route delete <序号>   删除线路
 :merge <序号>          把指定线路拼接到当前线路
 :stitch                拼接全部线路
-:import <路径>         导入轨迹为新线路
+
+# 轨迹处理
+:set width=<米> speed=<kph> direction=forward|backward
+:resample spacing=<米>      按弧长重采样
+:smooth iterations=<n>      Chaikin 平滑
+:dedup distance=<米>        去除重复点
+
+# 文件与视图
+:import <路径>         导入轨迹为新线路（等价 Ctrl+Shift+O）
+:lane <lanelet id>     在已打开的 OSM 内切换 lanelet
+:help                  显示快捷键帮助（等价 F1）
 ```
 
-### 5.4 自定义地图格式
+### 5.4 GeoJSON 工程格式（兼容保存）
 
 保存的 `.geojson` 仍是标准 FeatureCollection，但包含多条 `role=lane` 的 Feature：
 
@@ -424,22 +441,14 @@ wayne@wayne-NUC:~/.cache/awtest/ws/autoware/src/local/tools/gps_map_editor$ ./bu
 
 `pointAttributes` 与 `coordinates` 按下标一一对应，空数组表示该点无属性。旧版单线路 GeoJSON（含 `rawTrack` + `lane`）仍可打开。OSM 导出会把每条线路写成一个独立 lanelet。
 
-### 5.5 快速验证
+### 5.5 手工验证要点
 
-```bash
-cd src/local/tools/gps_map_editor
-export LD_LIBRARY_PATH="$PWD/.deps/root/usr/lib/x86_64-linux-gnu"
-.deps/root/usr/bin/cmake --build build-debug -j4
-.deps/root/usr/bin/ctest --test-dir build-debug --output-on-failure
-./build-debug/gps_map_editor "/home/wayne/.trae-cn/attachments/772d226e-d6d0-48fd-bbc9-ae4fb68dd664_312_cargo_01.csv"
-```
-
-手工检查顺序：
+构建 / 测试命令见 §1 与 §4，完整步骤见 [VERIFICATION.md 步骤 15–17](VERIFICATION.md)。手工检查顺序：
 
 1. 窗口右下角出现快捷键面板，右上角出现 `routes (1)` 列表。
 2. 框选若干轨迹点，按 `1`，点旁出现红色属性环；再按 `1` 属性消失。
 3. 按 `Ctrl+Shift+O` 导入同一 CSV（或另一条轨迹），右上角线路数变为 2；用 `[` / `]` 切换，按 `R` 可隐藏其他线路。
-4. 按 `Ctrl+S` 保存为 `custom_map.geojson`，重新打开后线路数、当前线路、点位属性均保留。
+4. `Ctrl+S` 默认保存为 `.yaml`；若要 GeoJSON 工程，用 `Ctrl+Shift+S` 另存为 `custom_map.geojson`。重新打开后线路数、当前线路、点位属性均保留。
 5. 按 `Ctrl+M` 后线路数变为 1，轨迹按最近端点连接。
 6. `Ctrl+E` 导出 OSM，Lanelet2 可加载且 lanelet 数量等于线路数。
 
@@ -502,7 +511,7 @@ segments:
 
 注意事项：
 
-- **底图不随地图切换而重新配置**：底图是 WebMercator 全球瓦片（`B` 键开关），会随视图平移 / 缩放自动拉取对应区域瓦片，因此切到任意经纬度的地图都能正确显示该区域。瓦片源由环境变量 `GME_TILE_URL` 控制（见 VERIFICATION 步骤 12），与当前打开哪张地图无关。
+- **底图不随地图切换而重新配置**：底图是 WebMercator 全球瓦片（`B` 键开关），会随视图平移 / 缩放自动拉取对应区域瓦片，因此切到任意经纬度的地图都能正确显示该区域。瓦片源由环境变量 `GME_TILE_URL` 控制（见 VERIFICATION 步骤 13），与当前打开哪张地图无关。
 - **单文档、无 tab**：没有多文档并排或最近文件缩略图切换器；切换靠手输路径或命令行。
 - **当前限制（规划中）**：替换式打开（`Ctrl+O`）在当前文档有未保存修改时**不会提示**，会直接覆盖。后续计划加 dirty 标记 + 切换前确认，以及 `:recent` 最近文件列表快速切换。在那之前，切换前请先 `Ctrl+S` 存盘。
 
