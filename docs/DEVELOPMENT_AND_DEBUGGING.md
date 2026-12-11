@@ -316,14 +316,35 @@ ASAN_OPTIONS=detect_leaks=1 ./build-asan/gme_core_tests
 GME_TILE_URL='https://tile.openstreetmap.org/{z}/{x}/{y}.png' ./build-debug/gps_map_editor track.csv
 ```
 
-用已缓存瓦片做离线源（缓存目录本身就是 `z/x/y.png`）：
+工程内收编了同一套瓦片的资源，可完全离线：
+
+- `map/basemap/index.html`：maptalks 查看器（引擎内联，瓦片仍指向内网服务），用于人工核对 extent、中心点和取点。
+- `map/basemap/fetch_tiles.sh`：把 extent 范围内的瓦片镜像到 `map/basemap/tiles/{z}/{x}/{y}.png`，默认 z12–19（`GME_TILE_MAX_ZOOM` / `GME_TILE_MIN_ZOOM` 可调）。
+- `map/basemap/manifest.yaml`：抓取状态（source/extent/zoom/数量/体积/更新时间），由脚本生成。
+
+实测：服务实际只覆盖 `121.7731–121.8569E / 31.1035–31.1752N`（小于 index.html 声明的 extent），因此 z12–19 完整镜像是 **19,977 张 / 约 95 MB**（`du` 统计 152 MB 含 4KB 块对齐），声明范围内其余 68,431 张由服务返回 404 并记为 `tiles_unavailable`；`manifest.yaml` 为 `status: complete`、`tiles_failed: 0`。样例工程默认 `zoom 18` 已包含在镜像内。
+
+注意：仓库自带的 `map/example_waypoints.yaml`、`map/demo_waypoints*.yaml` 原点是 `31.2304/121.4737`，轨迹在其北侧约 74 km（视野约 `31.90N/121.51E`），不在内网服务覆盖范围内，在线时只能靠 OSM 回退，离线自然没有底图。验证离线请用落在上段覆盖范围内的工程。
+
+```bash
+# 首次或补全（已存在的瓦片跳过，可反复运行）
+./map/basemap/fetch_tiles.sh
+
+# 在仓库根目录直接运行即可自动使用 map/basemap/tiles，无需设置环境变量
+./build-debug/gps_map_editor map/example_waypoints.yaml
+
+# 也可以显式指定（优先级最高）
+GME_TILE_DIR="$PWD/map/basemap/tiles" ./build-debug/gps_map_editor map/example_waypoints.yaml
+```
+
+瓦片目录的优先级：`GME_TILE_DIR` > 当前目录下的 `map/basemap/tiles`（或 `../map/basemap/tiles`，覆盖从 `build/`、`build-debug/` 启动）> `~/.cache/gps_map_editor/tiles`。在线源优先级：`GME_TILE_URL` > 工程 YAML 的 `basemap.source` > 内置内网瓦片服务（与 `map/basemap/index.html` 相同，`http://172.16.11.101:28080/tiles/{z}/{x}/{y}.png?v=2`）> 互联网 OpenStreetMap。
+
+每张瓦片都是**先读本地镜像，缺失再走内网服务并写回本地，内网也拿不到才回退互联网**；互联网回退瓦片只显示、不落盘，避免把公网底图混进内网镜像。`GME_TILE_FALLBACK_URL` 可覆盖回退地址，设为空字符串则禁用回退（离线自测时使用）。`GME_TILE_DIR` 同时是读写缓存目录；磁盘缓存只按 `z/x/y` 索引、不区分瓦片源，切换底图前请换目录或清空旧瓦片。若之前按 VERIFICATION 步骤 13 跑过纯色 mock 瓦片测试，默认缓存里会留下约 40 张蓝灰色块并覆盖同坐标的真实瓦片，表现为“底图成片纯色、像没下载全”；清空缓存或改用仓库镜像即可。没有脚本时，也可以先手工按 `z/x/y.png` 放入缓存目录，或用本地 HTTP 服务：
 
 ```bash
 python3 -m http.server 8766 --directory ~/.cache/gps_map_editor/tiles
 GME_TILE_URL='http://127.0.0.1:8766/{z}/{x}/{y}.png' ./build-debug/gps_map_editor track.csv
 ```
-
-首次运行后缓存为空，需先有一次可联网的成功下载，或手工把测试瓦片按 `z/x/y.png` 放入该目录。
 
 ### 3.9 GUI 调试注意事项
 
@@ -461,6 +482,16 @@ export LD_LIBRARY_PATH="$PWD/.deps/root/usr/lib/x86_64-linux-gnu"
 ```yaml
 format_version: "1.0"
 name: stage2_example
+project:                     # 一套瓦片地图对应一个 project（可选，旧文件无此块时按默认值）
+  id: cargo_yard             # 缺省时保存时取文件名的 stem
+  name: cargo yard
+  created_at: "2026-12-11T00:00:00Z"
+  description: shared tiles for yard tracks
+basemap:                     # 底图（瓦片）与该项目的默认视图（可选）
+  source: "https://tile.openstreetmap.org/{z}/{x}/{y}.png"
+  center: {latitude: 31.2304, longitude: 121.4737}
+  zoom: 17                   # 打开时据此还原相机
+  bbox: [121.470, 31.228, 121.478, 31.234]   # min_lon, min_lat, max_lon, max_lat（可选）
 projection:
   type: enu
   origin:
@@ -472,13 +503,21 @@ pois:
     type: parking            # parking | gate_wait | ...
     frame: local             # local -> x,y ; geo -> latitude,longitude
     segment_id: egress_parking
+    scope: track             # project（默认，所有轨迹共享）| track（仅 track_id 可见）
+    track_id: egress_parking # scope=track 时必填；缺省回退到 segment_id
     x: 0.0
     y: 0.0
     yaw_deg: 90.0            # 可选
     gate_id: left            # 可选（gate_wait）
     note: "起点停车位"        # 可选（中文会原样往返，仅 GUI 文本暂不渲染）
 segments:
-  - id: egress_parking
+  - id: egress_parking       # 轨迹 id（字符串，POI 的 segment_id 指向它）
+    kind: work               # work | charge | 自定义
+    status: raw              # raw（导入未改）| edited（编辑过）| final
+    source:                  # 导入来源（手写文件可省略）
+      path: /data/track.csv
+      format: csv
+      imported_at: "2026-12-11T01:00:00Z"
     direction: forward       # forward | reverse（reverse 映射到 Backward）
     speed_limit_mps: 1.0     # 注意是米/秒，读写时按 ×3.6 换算 speedLimitKph
     frame: local
@@ -489,9 +528,10 @@ segments:
 字段约定 / 注意事项：
 
 - 坐标为相对 `projection.origin` 的 ENU 局部米（`x`=东，`y`=北）。读取时由 x/y 反算经纬度，保存时写出 x/y。
+- `project` / `basemap` / `kind` / `status` / `source` / `scope` 都是**可选增量字段**：旧 rtk_demos 文件缺少它们时分别落到 `status=raw`、`scope=project`、`kind=work`、无 project/basemap，读写往返不报错。
 - `direction` 的取值是 `forward` / `reverse`（**不是** `backward`）；`reverse` 与编辑器的 `LaneDirection::Backward` 互转。
 - 限速字段是 `speed_limit_mps`（米/秒），与 `Lane::speedLimitKph` 按 3.6 换算。
-- POI 独立于线路点存在，通过 `segment_id` 关联；`frame: geo` 的 POI 用经纬度，`frame: local` 的用 x/y。读写均忠实往返。
+- POI 独立于线路点存在，通过 `segment_id` 关联；`frame: geo` 的 POI 用经纬度，`frame: local` 的用 x/y。`scope: project` 的 POI 对该 project 内所有轨迹可见，`scope: track` 的只属于 `track_id` 指向的那条轨迹。
 - 解析器为该 schema 子集的最小实现，支持 block / flow 点、`#` 注释、引号标量、以及“序列项与父键同级”的写法。实现见 [yaml_io.cpp](file:///home/wayne/.cache/awtest/ws/autoware/src/local/tools/gps_map_editor/src/io/yaml_io.cpp)。
 - GeoJSON 仍可通过 `Ctrl+Shift+S` 指定 `.geojson` 扩展名保存/打开，CSV / OSM 导出链路不变。
 
@@ -558,5 +598,89 @@ segments:
 - **撤销栈**：`LaneHistory` 目前只跟踪当前 lane 的快照，routes 增删和 pois 编辑不进 undo/redo。POI 编辑需独立的 `pois` 向量快照栈（不动现有 lane history），或把 history 升级为存整个 Document。
 - **新建默认 frame**：跟随文档用 `local`（写 x/y，与 segments 一致）。
 - **切换地图前未保存提示**：见 5.7，若常用动态切换建议一并补上，避免丢编辑。
+
+### 5.9 Project：一套瓦片地图对应一个 project
+
+一个 project = **一套瓦片底图 + 在这套底图上管理的多条轨迹 + 共享/私有的标注点**。project 的元数据和轨迹随同一个 YAML 文件保存，不需要额外的目录或数据库。
+
+#### 5.9.1 数据模型
+
+| 结构 | 字段 | 说明 |
+| --- | --- | --- |
+| `ProjectInfo` | `id` / `name` / `createdAt` / `description` | 项目标识、显示名、创建时间、备注 |
+| `BasemapInfo` | `source` / `center` / `zoom` / `bbox` / `valid` | 瓦片源、默认视图、轨迹经纬度包围盒 |
+| `Lane`（轨迹） | `id` / `name` / `kind` / `status` / `sourcePath` / `sourceFormat` / `importedAt` | 轨迹自身标识、生命周期与导入来源 |
+| `Poi`（标注点） | `scope` / `trackId`（新增）+ 原有字段 | `scope=project` 全项目共享；`scope=track` 仅属某条轨迹 |
+
+定义见 [document.hpp](file:///home/wayne/.cache/awtest/ws/autoware/src/local/tools/gps_map_editor/src/core/document.hpp)、读写见 [yaml_io.cpp](file:///home/wayne/.cache/awtest/ws/autoware/src/local/tools/gps_map_editor/src/io/yaml_io.cpp)。
+
+渲染时 `scope: project` 的 POI 在任意轨迹下都显示，`scope: track` 的只在 `track_id` 对应轨迹为当前轨迹时显示（[renderer.cpp `drawPoiMarkers`](file:///home/wayne/.cache/awtest/ws/autoware/src/local/tools/gps_map_editor/src/render/renderer.cpp)）。
+
+#### 5.9.2 轨迹生命周期
+
+| 状态 | 何时进入 | 含义 |
+| --- | --- | --- |
+| `raw` | 导入（`Ctrl+Shift+O` / `:import`）或旧文件缺省 | 刚导入，尚未编辑 |
+| `edited` | 任何一次轨迹编辑（拖点、插点、删点、属性、命令、merge/stitch） | 已被人工修改 |
+| `final` | 手写 YAML 指定（编辑器暂不自动置位） | 人工确认定稿 |
+
+轨迹元数据随文件往返，`source.path` 记录导入时的**绝对路径**，`source.format` 是扩展名（`csv` / `geojson` / `osm` / `yaml`），`imported_at` 是导入时刻（UTC，ISO-8601）。
+
+#### 5.9.3 保存与还原
+
+- **保存**（仅 `.yaml` / `.yml`）：`prepareProjectForSave()` 补齐 `project.id`（缺省取文件名 stem）、`project.name`、`created_at`，并把**当前相机中心/缩放**写成 `basemap.center` / `basemap.zoom`，按所有轨迹经纬度重算 `basemap.bbox`；`basemap.source` 缺省取 `GME_TILE_URL`，未设置时用 OSM 默认源。
+- **打开**：YAML 带 `basemap.center/zoom` 时按它还原相机视图（[applyProjectView](file:///home/wayne/.cache/awtest/ws/autoware/src/local/tools/gps_map_editor/src/app/application.cpp#L963-L972)），否则退回 `fitView()` 自动框选轨迹。
+- **瓦片源仍由环境变量控制**：运行时切换瓦片源仍用 `GME_TILE_URL`（见 VERIFICATION 步骤 13）。`basemap.source` 是记录值，暂不反向切换 `TileManager`。
+- 导出 CSV / OSM / GeoJSON 不会写入 project 元数据，也不会改动 `project.id`。
+
+#### 5.9.4 查看当前 project
+
+运行中输入 `:track`（只读），状态栏会显示：project id/name、轨迹数量、POI 总数与共享/私有数量，以及当前轨迹的 kind、status、来源文件、导入时间。轨迹列表（`:route list` 与右上角面板）也会带上 `status`。
+
+### 5.10 两点对齐：把虚构轨迹贴到真实瓦片地图
+
+适用场景：轨迹是自己虚构的（CSV 里是假经纬度或假局部坐标），底图是真实瓦片坐标，需要把整条轨迹缩放、旋转、平移到真实地图上。
+
+#### 5.10.1 操作流程
+
+1. `Ctrl+O` 打开 project YAML，或 `Ctrl+Shift+O` 导入虚构轨迹 CSV。
+2. 按 `A` 进入对齐，状态栏提示 `align: click track point 1`。
+3. 左键点击轨迹上的一个节点（红色标记）。
+4. 平移/缩放地图后，左键点击真实地图上该节点的对应位置（绿色标记）。
+5. 重复第 3–4 步选第二组点；两组点即可解出变换并进入半透明青色预览。
+6. 可选：按 `T` 再选第三组点，状态栏给出 RMS 残差用于校验。
+7. `Enter` 应用（把真实经纬度写回轨迹，可 `Ctrl+Z` 撤销）；`Esc` 取消。
+
+对齐过程中**右键拖拽平移、滚轮缩放始终可用**，因此虚构轨迹与底图相距很远时也能分别取点。对齐期间其它快捷键被吞掉，避免误编辑；`F1` 仍可切换帮助。
+
+#### 5.10.2 数学
+
+在 Web Mercator 米平面求解 4 参数相似变换（无镜像）：`P' = s·R(θ)·P + t`。两组点即可精确求解；三组及以上用最小二乘（Procrustes）拟合，`residual_m` 为锚点 RMS 误差。同一侧两点距离小于 0.5 m、或 `scale` 超出 `[0.01, 100]` 时判为无效，拒绝应用。
+
+实现：[align.hpp](file:///home/wayne/.cache/awtest/ws/autoware/src/local/tools/gps_map_editor/src/core/align.hpp)、[align.cpp](file:///home/wayne/.cache/awtest/ws/autoware/src/local/tools/gps_map_editor/src/core/align.cpp)。
+
+#### 5.10.3 数据模型与保存
+
+`Lane::alignment`（`LaneAlignment`）记录 `applied` / `scale` / `rotationDeg` / `residualM` / `appliedAt` / `anchors`，YAML 写在对应 segment 下：
+
+```yaml
+    alignment:
+      mode: similarity
+      scale: 1.0004
+      rotation_deg: -12.5
+      residual_m: 0.0
+      applied_at: "2026-12-11T08:30:00Z"
+      anchors:
+        - track: {latitude: 31.1501, longitude: 121.7802}
+          map: {latitude: 31.1503, longitude: 121.7805}
+```
+
+未对齐的轨迹不写 `alignment` 块，旧文件读取不受影响。应用对齐只把真实经纬度烘焙进当前轨迹的 `centerline`（保留 `elevation`），不改动其他轨迹或 POI。
+
+#### 5.10.4 限制
+
+- 只对齐当前轨迹；不支持镜像（镜像轨迹请先处理再导入）。
+- 对齐后 `origin` 保持不变，局部 x/y 由 `recomputeDerived` 按新经纬度重算；若轨迹原本来自虚构 origin，ENU 原点仍停留在虚构位置，但经纬度已是真实值。
+- 目前只有鼠标模式，没有 `:align` 命令。
 
 

@@ -13,6 +13,7 @@
 #include <cstddef>
 #include <cstdio>
 #include <cstdlib>
+#include <ctime>
 #include <filesystem>
 #include <sstream>
 #include <thread>
@@ -63,6 +64,31 @@ double distanceToSegment(render::Vec2 point, render::Vec2 a, render::Vec2 b) {
   const double x = a.x + t * dx;
   const double y = a.y + t * dy;
   return std::hypot(point.x - x, point.y - y);
+}
+
+// ISO-8601 UTC timestamp used for project / import metadata.
+std::string nowIso8601() {
+  const std::time_t now = std::time(nullptr);
+  std::tm utc{};
+  gmtime_r(&now, &utc);
+  char buffer[32] = {};
+  std::strftime(buffer, sizeof(buffer), "%Y-%m-%dT%H:%M:%SZ", &utc);
+  return buffer;
+}
+
+std::string sourceFormatOf(const std::string& path) {
+  std::string extension = lowercase(std::filesystem::path(path).extension().string());
+  if (!extension.empty() && extension.front() == '.') extension.erase(extension.begin());
+  return extension;
+}
+
+// Converts a tile zoom level into the camera scale used by the renderer.
+double zoomToPixelsPerMeter(double zoom) {
+  return std::exp2(zoom) * 256.0 / render::kWebMercatorWorldSize;
+}
+
+double pixelsPerMeterToZoom(double pixelsPerMeter) {
+  return std::log2(pixelsPerMeter * render::kWebMercatorWorldSize / 256.0);
 }
 
 }  // namespace
@@ -135,6 +161,23 @@ int Application::run(int argc, char** argv) {
     renderState_.boxY0 = static_cast<float>(boxStart_.y);
     renderState_.boxX1 = static_cast<float>(mouseToScreen(cursorX_, cursorY_).x);
     renderState_.boxY1 = static_cast<float>(mouseToScreen(cursorX_, cursorY_).y);
+
+    renderState_.alignPreview.clear();
+    renderState_.alignTrackPoints.clear();
+    renderState_.alignMapPoints.clear();
+    if (alignStage_ != AlignStage::None) {
+      renderState_.alignPreview.reserve(alignPreview_.size());
+      for (const GeoPoint& point : alignPreview_) {
+        renderState_.alignPreview.push_back(toMercator(point));
+      }
+      for (const AlignAnchor& anchor : alignAnchors_) {
+        renderState_.alignTrackPoints.push_back(toMercator(anchor.track));
+        renderState_.alignMapPoints.push_back(toMercator(anchor.map));
+      }
+      if (alignTrackNode_ >= 0) {
+        renderState_.alignTrackPoints.push_back(toMercator(alignPendingTrack_));
+      }
+    }
 
     updateStatus();
     renderer_.render(document_, camera_, renderState_, statusText_,
@@ -246,6 +289,33 @@ void Application::handleKey(int key, int action, int mods) {
     }
   }
 
+  if (alignStage_ != AlignStage::None) {
+    if (key == GLFW_KEY_ESCAPE) {
+      cancelAlignment();
+      return;
+    }
+    if (key == GLFW_KEY_ENTER || key == GLFW_KEY_KP_ENTER) {
+      if (alignStage_ == AlignStage::Preview) applyAlignment();
+      return;
+    }
+    if (key == GLFW_KEY_T && alignStage_ == AlignStage::Preview) {
+      alignStage_ = AlignStage::PickTrackThird;
+      message_ = "align: click track point 3";
+      error_.clear();
+      return;
+    }
+    if (key == GLFW_KEY_A) {
+      cancelAlignment();
+      return;
+    }
+    if (key == GLFW_KEY_F1) {
+      showHelp_ = !showHelp_;
+      return;
+    }
+    // Swallow other shortcuts so the track is not edited mid-alignment.
+    return;
+  }
+
   if (control) {
     switch (key) {
       case GLFW_KEY_O:
@@ -323,6 +393,9 @@ void Application::handleKey(int key, int action, int mods) {
       break;
     case GLFW_KEY_R:
       showOtherRoutes_ = !showOtherRoutes_;
+      break;
+    case GLFW_KEY_A:
+      startAlignment();
       break;
     case GLFW_KEY_EQUAL:
     case GLFW_KEY_KP_ADD:
@@ -434,7 +507,13 @@ void Application::openPath(const std::string& path, std::int64_t osmLaneId) {
     message_ = "opened " + path + " (" + std::to_string(document_.routes.size()) +
                " route(s), " + std::to_string(document_.lane().centerline.size()) +
                " active points)";
-    fitView();
+    applyProjectView();
+    // Follow the project's recorded tile source unless the environment wins.
+    const char* environmentUrl = std::getenv("GME_TILE_URL");
+    if ((environmentUrl == nullptr || environmentUrl[0] == '\0') &&
+        !document_.basemap.source.empty()) {
+      renderer_.setTileUrl(document_.basemap.source);
+    }
   } catch (const std::exception& exception) {
     error_ = exception.what();
   }
@@ -447,12 +526,22 @@ void Application::importPath(const std::string& path) {
     std::int64_t nextId = 0;
     for (const Lane& lane : document_.routes) nextId = std::max(nextId, lane.id);
     const std::string stem = std::filesystem::path(path).stem().string();
+    std::error_code absoluteError;
+    const std::filesystem::path absolutePath = std::filesystem::absolute(path, absoluteError);
+    const std::string recordedPath = absoluteError ? path : absolutePath.string();
+    const std::string format = sourceFormatOf(path);
+    const std::string importedAt = nowIso8601();
     const int firstNew = static_cast<int>(document_.routes.size());
     for (Lane& lane : imported.routes) {
       lane.id = ++nextId;
       if (lane.name.empty() || lane.name == "route") lane.name = stem;
+      lane.status = "raw";
+      lane.sourcePath = recordedPath;
+      lane.sourceFormat = format;
+      lane.importedAt = importedAt;
       document_.routes.push_back(std::move(lane));
     }
+    if (document_.name.empty()) document_.name = stem;
     document_.activeRoute = firstNew;
     recomputeDerived(document_);
     history_.reset(document_.lane());
@@ -467,6 +556,9 @@ void Application::importPath(const std::string& path) {
 
 void Application::savePath(const std::string& path) {
   try {
+    const std::string extension =
+        lowercase(std::filesystem::path(path).extension().string());
+    if (extension == ".yaml" || extension == ".yml") prepareProjectForSave(path);
     saveDocument(document_, path);
     document_.filePath = path;
     error_.clear();
@@ -703,6 +795,9 @@ void Application::executeCommand(const std::string& command) {
       if (document_.filePath.empty()) throw std::runtime_error("no OSM file is open");
       openPath(document_.filePath.string(), std::stoll(tokens[1]));
       return;
+    } else if (name == "track") {
+      message_ = trackText();
+      return;
     } else if (name == "help") {
       showHelp_ = true;
       return;
@@ -717,6 +812,7 @@ void Application::executeCommand(const std::string& command) {
 
   if (laneChanged) {
     recomputeDerived(document_);
+    markLaneEdited();
     history_.push(document_.lane());
     if (name != "attr") clearSelection();
     message_ = "command applied: " + command;
@@ -734,6 +830,11 @@ void Application::handleMouseButton(int button, int action, int mods) {
     return;
   }
   if (button != GLFW_MOUSE_BUTTON_LEFT) return;
+
+  if (alignStage_ != AlignStage::None) {
+    if (action == GLFW_PRESS) handleAlignmentClick(screen);
+    return;
+  }
 
   if (action == GLFW_PRESS) {
     const double now = glfwGetTime();
@@ -767,6 +868,7 @@ void Application::handleMouseButton(int button, int action, int mods) {
     if (draggingNode_) {
       draggingNode_ = false;
       if (movedDuringDrag_) {
+        markLaneEdited();
         history_.push(document_.lane());
         movedDuringDrag_ = false;
       }
@@ -887,6 +989,7 @@ void Application::deleteSelection() {
     document_.lane().centerline.erase(document_.lane().centerline.begin() + *iterator);
   }
   recomputeDerived(document_);
+  markLaneEdited();
   history_.push(document_.lane());
   selection_.clear();
   message_ = "points deleted";
@@ -908,9 +1011,156 @@ void Application::insertPointAt(std::size_t segment, render::Vec2 screen) {
                                          static_cast<std::ptrdiff_t>(segment + 1),
                                      point);
   recomputeDerived(document_);
+  markLaneEdited();
   history_.push(document_.lane());
   selectSingle(static_cast<int>(segment + 1));
   message_ = "point inserted";
+  error_.clear();
+}
+
+void Application::startAlignment() {
+  if (document_.lane().centerline.empty()) {
+    error_ = "align: active track has no points";
+    return;
+  }
+  alignAnchors_.clear();
+  alignPreview_.clear();
+  alignTransform_ = Similarity{};
+  alignTrackNode_ = -1;
+  alignPendingTrack_ = GeoPoint{};
+  alignStage_ = AlignStage::PickTrackFirst;
+  clearSelection();
+  message_ = "align: click track point 1";
+  error_.clear();
+}
+
+void Application::cancelAlignment(bool silent) {
+  alignStage_ = AlignStage::None;
+  alignAnchors_.clear();
+  alignPreview_.clear();
+  alignTransform_ = Similarity{};
+  alignTrackNode_ = -1;
+  alignPendingTrack_ = GeoPoint{};
+  if (!silent) message_ = "align cancelled";
+}
+
+void Application::handleAlignmentClick(render::Vec2 screen) {
+  constexpr double kRadToDeg = 57.29577951308232;
+  const Lane& lane = document_.lane();
+
+  if (alignStage_ == AlignStage::PickTrackFirst ||
+      alignStage_ == AlignStage::PickTrackSecond ||
+      alignStage_ == AlignStage::PickTrackThird) {
+    const int node = nodeAt(screen);
+    if (node < 0 || static_cast<std::size_t>(node) >= lane.centerline.size()) {
+      error_ = "align: click a node of the active track";
+      return;
+    }
+    alignTrackNode_ = node;
+    alignPendingTrack_ = lane.centerline[static_cast<std::size_t>(node)];
+    // Local-frame tracks have no geodetic coordinates yet; derive them so the
+    // anchor still describes a real track position.
+    if (alignPendingTrack_.latitudeDeg == 0.0 &&
+        alignPendingTrack_.longitudeDeg == 0.0 && document_.origin.valid) {
+      const EnuConverter converter(document_.origin);
+      const GeodeticPoint geo =
+          converter.toGeodetic({alignPendingTrack_.x, alignPendingTrack_.y, 0.0});
+      alignPendingTrack_.latitudeDeg = geo.latitudeDeg;
+      alignPendingTrack_.longitudeDeg = geo.longitudeDeg;
+    }
+    switch (alignStage_) {
+      case AlignStage::PickTrackFirst: alignStage_ = AlignStage::PickMapFirst; break;
+      case AlignStage::PickTrackSecond: alignStage_ = AlignStage::PickMapSecond; break;
+      case AlignStage::PickTrackThird: alignStage_ = AlignStage::PickMapThird; break;
+      default: break;
+    }
+    message_ = "align: click the matching map position";
+    error_.clear();
+    return;
+  }
+
+  if (alignStage_ != AlignStage::PickMapFirst &&
+      alignStage_ != AlignStage::PickMapSecond && alignStage_ != AlignStage::PickMapThird) {
+    return;
+  }
+
+  const render::Vec2 world = camera_.screenToWorld(screen);
+  const GeodeticPoint geodetic = webMercatorToGeodetic({world.x, world.y});
+  AlignAnchor anchor;
+  anchor.track = alignPendingTrack_;
+  anchor.map.latitudeDeg = geodetic.latitudeDeg;
+  anchor.map.longitudeDeg = geodetic.longitudeDeg;
+  alignAnchors_.push_back(anchor);
+  alignTrackNode_ = -1;
+
+  if (alignAnchors_.size() < 2) {
+    alignStage_ = AlignStage::PickTrackSecond;
+    message_ = "align: click track point 2";
+    error_.clear();
+    return;
+  }
+
+  const Similarity solved = solveSimilarity(alignAnchors_);
+  if (!solved.valid) {
+    error_ = "align failed: " + solved.error;
+    alignAnchors_.pop_back();
+    alignStage_ =
+        alignAnchors_.size() >= 2 ? AlignStage::Preview : AlignStage::PickTrackSecond;
+    return;
+  }
+
+  alignTransform_ = solved;
+  updateAlignmentPreview();
+  alignStage_ = AlignStage::Preview;
+
+  std::ostringstream text;
+  text.setf(std::ios::fixed);
+  text.precision(4);
+  text << "align preview: scale " << solved.scale << " rotation "
+       << solved.rotationRad * kRadToDeg;
+  text.precision(3);
+  text << " deg residual " << solved.residualM
+       << " m | Enter apply | T 3rd point | Esc cancel";
+  message_ = text.str();
+  error_.clear();
+}
+
+void Application::updateAlignmentPreview() {
+  alignPreview_.clear();
+  if (!alignTransform_.valid) return;
+  alignPreview_ = applySimilarity(alignTransform_, document_.lane().centerline);
+}
+
+void Application::applyAlignment() {
+  constexpr double kRadToDeg = 57.29577951308232;
+  if (alignStage_ != AlignStage::Preview || !alignTransform_.valid) {
+    error_ = "align: no valid transform to apply";
+    return;
+  }
+
+  Lane& lane = document_.lane();
+  for (GeoPoint& point : lane.centerline) applySimilarity(alignTransform_, point);
+  lane.alignment.applied = true;
+  lane.alignment.scale = alignTransform_.scale;
+  lane.alignment.rotationDeg = alignTransform_.rotationRad * kRadToDeg;
+  lane.alignment.residualM = alignTransform_.residualM;
+  lane.alignment.appliedAt = nowIso8601();
+  lane.alignment.anchors = alignAnchors_;
+
+  recomputeDerived(document_);
+  markLaneEdited();
+  history_.push(lane);
+  clearSelection();
+
+  std::ostringstream text;
+  text.setf(std::ios::fixed);
+  text.precision(4);
+  text << "aligned track: scale " << lane.alignment.scale << " rotation "
+       << lane.alignment.rotationDeg;
+  text.precision(3);
+  text << " deg residual " << lane.alignment.residualM << " m (Ctrl+Z undoes)";
+  cancelAlignment(true);
+  message_ = text.str();
   error_.clear();
 }
 
@@ -920,6 +1170,76 @@ void Application::fitView() {
     for (const GeoPoint& point : route.centerline) points.push_back(toMercator(point));
   }
   camera_.fit(points, 60.0);
+}
+
+void Application::applyProjectView() {
+  if (!document_.basemap.valid || document_.basemap.zoom <= 0.0) {
+    fitView();
+    return;
+  }
+  camera_.center = render::wgs84ToWebMercator(document_.basemap.centerLatitudeDeg,
+                                              document_.basemap.centerLongitudeDeg);
+  camera_.setPixelsPerMeter(zoomToPixelsPerMeter(document_.basemap.zoom));
+}
+
+void Application::prepareProjectForSave(const std::string& path) {
+  const std::string stem = std::filesystem::path(path).stem().string();
+  if (document_.project.id.empty()) document_.project.id = stem;
+  if (document_.project.name.empty()) {
+    document_.project.name = document_.name;
+    if (document_.project.name.empty() && !document_.routes.empty()) {
+      document_.project.name = document_.routes.front().name;
+    }
+    if (document_.project.name.empty()) document_.project.name = stem;
+  }
+  if (document_.project.createdAt.empty()) {
+    document_.project.createdAt = nowIso8601();
+  }
+
+  const bool hasGeometry = !document_.routes.empty();
+  if (!hasGeometry && !document_.basemap.valid) return;
+
+  const GeodeticPoint center =
+      webMercatorToGeodetic(WebMercatorPoint{camera_.center.x, camera_.center.y});
+  document_.basemap.centerLatitudeDeg = center.latitudeDeg;
+  document_.basemap.centerLongitudeDeg = center.longitudeDeg;
+  document_.basemap.zoom =
+      std::clamp(pixelsPerMeterToZoom(camera_.pixelsPerMeter), 0.0, 22.0);
+  document_.basemap.valid = true;
+  if (document_.basemap.source.empty()) {
+    const char* overrideUrl = std::getenv("GME_TILE_URL");
+    document_.basemap.source = overrideUrl != nullptr && overrideUrl[0] != '\0'
+                                   ? overrideUrl
+                                   : "https://tile.openstreetmap.org/{z}/{x}/{y}.png";
+  }
+
+  if (hasGeometry) {
+    double minimumLatitude = 90.0;
+    double minimumLongitude = 180.0;
+    double maximumLatitude = -90.0;
+    double maximumLongitude = -180.0;
+    bool any = false;
+    for (const Lane& route : document_.routes) {
+      for (const GeoPoint& point : route.centerline) {
+        if (point.latitudeDeg == 0.0 && point.longitudeDeg == 0.0) continue;
+        minimumLatitude = std::min(minimumLatitude, point.latitudeDeg);
+        minimumLongitude = std::min(minimumLongitude, point.longitudeDeg);
+        maximumLatitude = std::max(maximumLatitude, point.latitudeDeg);
+        maximumLongitude = std::max(maximumLongitude, point.longitudeDeg);
+        any = true;
+      }
+    }
+    if (any) {
+      document_.basemap.bbox = std::array<double, 4>{
+          minimumLongitude, minimumLatitude, maximumLongitude, maximumLatitude};
+    }
+  }
+}
+
+// Any track edit invalidates a previously raw/final track.
+void Application::markLaneEdited() {
+  Lane& lane = document_.lane();
+  if (lane.status != "edited") lane.status = "edited";
 }
 
 void Application::switchRoute(int delta) {
@@ -957,6 +1277,7 @@ void Application::toggleAttributeOnSelection(const std::string& key) {
     setPointAttribute(lane.centerline[static_cast<std::size_t>(index)], key, !allHave);
     ++changed;
   }
+  markLaneEdited();
   history_.push(lane);
   message_ = std::string(allHave ? "removed " : "added ") + key + " on " +
              std::to_string(changed) + " point(s)";
@@ -978,6 +1299,7 @@ void Application::mergeRoute(int index) {
   document_.routes.erase(document_.routes.begin() + index);
   if (document_.activeRoute > index) --document_.activeRoute;
   recomputeDerived(document_);
+  markLaneEdited();
   resetHistory();
   clearSelection();
   message_ = "merged route " + std::to_string(index + 1) + " (" + mergedName + ")";
@@ -1002,6 +1324,7 @@ void Application::stitchAllRoutes() {
   }
   document_.activeRoute = 0;
   recomputeDerived(document_);
+  markLaneEdited();
   resetHistory();
   clearSelection();
   message_ = "stitched " + std::to_string(originalCount) + " routes into 1";
@@ -1021,12 +1344,15 @@ void Application::updateStatus() {
   status << "cursor " << cursor.latitudeDeg << ", " << cursor.longitudeDeg << '\n';
   status.precision(2);
   status << "routes " << document_.routes.size() << " | active #"
-         << document_.activeRoute + 1 << " " << lane.name << " [" << lane.kind << "] | "
-         << lane.centerline.size() << " pts | length "
+         << document_.activeRoute + 1 << " " << lane.name << " [" << lane.kind << "/"
+         << lane.status << "] | " << lane.centerline.size() << " pts | length "
          << polylineLength(lane.centerline) << " m | width " << lane.width
          << " m | speed " << lane.speedLimitKph << " kph | "
          << directionName(lane.direction) << " | zoom " << camera_.pixelsPerMeter
          << " px/m";
+  if (!document_.project.id.empty()) {
+    status << "\nproject " << document_.project.id << " | pois " << document_.pois.size();
+  }
   if (!selection_.empty()) {
     const int index = *selection_.begin();
     if (index >= 0 && static_cast<std::size_t>(index) < lane.centerline.size()) {
@@ -1038,6 +1364,28 @@ void Application::updateStatus() {
       } else {
         for (const std::string& attribute : point.attributes) status << ' ' << attribute;
       }
+    }
+  }
+  if (alignStage_ != AlignStage::None) {
+    status << "\nalign: ";
+    switch (alignStage_) {
+      case AlignStage::PickTrackFirst: status << "click track point 1"; break;
+      case AlignStage::PickMapFirst: status << "click map position 1"; break;
+      case AlignStage::PickTrackSecond: status << "click track point 2"; break;
+      case AlignStage::PickMapSecond: status << "click map position 2"; break;
+      case AlignStage::Preview: status << "preview (Enter apply / T 3rd / Esc)"; break;
+      case AlignStage::PickTrackThird: status << "click track point 3"; break;
+      case AlignStage::PickMapThird: status << "click map position 3"; break;
+      case AlignStage::None: break;
+    }
+    status << " | anchors " << alignAnchors_.size();
+    if (alignTransform_.valid) {
+      status.setf(std::ios::fixed);
+      status.precision(3);
+      status << " | scale " << alignTransform_.scale << " rot "
+             << alignTransform_.rotationRad * 57.29577951308232 << " deg residual "
+             << alignTransform_.residualM << " m";
+      status.precision(2);
     }
   }
   if (!message_.empty()) status << "\n" << message_;
@@ -1055,10 +1403,12 @@ std::string Application::helpText() const {
          "double-click line to insert | Delete remove | right drag pan | wheel zoom\n"
          "[ ] switch route | Ctrl+M stitch all routes | R show other routes | "
          "F fit | B basemap | Ctrl+Z undo | Ctrl+Y redo\n"
+         "A two-point align: click track node, then matching map position, twice; "
+         "Enter apply | T add 3rd point | Esc cancel\n"
          "1 stop | 2 gate | 3 berth-wait | 4 lc-start | 5 lc-end | 6 unload | 7 charge "
          "(toggles attribute on selected points)\n"
          ":attr <name|clear|list> | :route <index|list|name x|kind x|delete i> | "
-         ":merge <index> | :stitch | :import <path>\n"
+         ":merge <index> | :stitch | :import <path> | :track\n"
          ":set width=3.5 speed=30 direction=forward | :dedup distance=0.05 | "
          ":resample spacing=1.0 | :smooth iterations=2 | :lane <id>";
 }
@@ -1079,9 +1429,41 @@ std::string Application::routeText() const {
   for (std::size_t i = 0; i < limit; ++i) {
     const Lane& route = document_.routes[i];
     output << '\n' << (i + 1) << (static_cast<int>(i) == document_.activeRoute ? " * " : "   ")
-           << route.name << " [" << route.kind << "] " << route.centerline.size() << "pt";
+           << route.name << " [" << route.kind << '/' << route.status << "] "
+           << route.centerline.size() << "pt";
   }
   if (document_.routes.size() > limit) output << "\n...";
+  return output.str();
+}
+
+std::string Application::trackText() const {
+  const Lane& lane = document_.lane();
+  std::size_t shared = 0;
+  std::size_t trackPrivate = 0;
+  for (const Poi& poi : document_.pois) {
+    if (poi.scope == "track") {
+      ++trackPrivate;
+    } else {
+      ++shared;
+    }
+  }
+  std::ostringstream output;
+  output << "project " << (document_.project.id.empty() ? "-" : document_.project.id);
+  if (!document_.project.name.empty()) output << " \"" << document_.project.name << "\"";
+  output << " | tracks " << document_.routes.size() << " | pois " << document_.pois.size()
+         << " shared " << shared << " track-private " << trackPrivate;
+  output << "\n#" << document_.activeRoute + 1 << " " << lane.name << " kind " << lane.kind
+         << " status " << lane.status;
+  if (!lane.sourcePath.empty() || !lane.sourceFormat.empty()) {
+    output << " <- " << lane.sourcePath;
+    if (!lane.sourceFormat.empty()) output << " (" << lane.sourceFormat << ")";
+  }
+  if (!lane.importedAt.empty()) output << " @ " << lane.importedAt;
+  if (lane.alignment.applied) {
+    output << "\nalignment scale " << lane.alignment.scale << " rot "
+           << lane.alignment.rotationDeg << " deg residual " << lane.alignment.residualM
+           << " m anchors " << lane.alignment.anchors.size();
+  }
   return output.str();
 }
 

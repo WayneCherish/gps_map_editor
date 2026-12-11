@@ -1,3 +1,4 @@
+#include "core/align.hpp"
 #include "core/geo.hpp"
 #include "core/geometry.hpp"
 #include "core/history.hpp"
@@ -16,6 +17,7 @@
 #include <iostream>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -294,6 +296,73 @@ void testMultiRouteAttributesRoundTrip() {
   std::filesystem::remove_all(directory, error);
 }
 
+gme::GeoPoint geoFromMercator(double x, double y) {
+  const gme::GeodeticPoint geodetic = gme::webMercatorToGeodetic({x, y});
+  gme::GeoPoint point;
+  point.latitudeDeg = geodetic.latitudeDeg;
+  point.longitudeDeg = geodetic.longitudeDeg;
+  return point;
+}
+
+void testAlignmentTransform() {
+  constexpr double kPi = 3.14159265358979323846;
+  const double scale = 2.0;
+  const double rotation = 30.0 * kPi / 180.0;
+  const double cosine = std::cos(rotation);
+  const double sine = std::sin(rotation);
+  const double translationX = 5000.0;
+  const double translationY = 3000.0;
+  const auto mapped = [&](double x, double y) {
+    return std::pair<double, double>{
+        scale * (cosine * x - sine * y) + translationX,
+        scale * (sine * x + cosine * y) + translationY};
+  };
+
+  const std::pair<double, double> track[3] = {{0.0, 0.0}, {100.0, 0.0}, {0.0, 80.0}};
+  std::vector<gme::AlignAnchor> anchors;
+  for (int i = 0; i < 2; ++i) {
+    gme::AlignAnchor anchor;
+    anchor.track = geoFromMercator(track[i].first, track[i].second);
+    const auto target = mapped(track[i].first, track[i].second);
+    anchor.map = geoFromMercator(target.first, target.second);
+    anchors.push_back(anchor);
+  }
+
+  const gme::Similarity solution = gme::solveSimilarity(anchors);
+  check(solution.valid, "alignment solves from two anchors");
+  checkNear(solution.scale, scale, 1e-6, "alignment scale");
+  checkNear(solution.rotationRad, rotation, 1e-6, "alignment rotation");
+  checkNear(solution.residualM, 0.0, 1e-3, "two-anchor alignment has no residual");
+
+  gme::GeoPoint point = geoFromMercator(track[2].first, track[2].second);
+  point.elevation = 12.5;
+  gme::applySimilarity(solution, point);
+  const auto expected = mapped(track[2].first, track[2].second);
+  const gme::WebMercatorPoint actual =
+      gme::geodeticToWebMercator({point.latitudeDeg, point.longitudeDeg, 0.0});
+  checkNear(actual.x, expected.first, 1e-3, "applied point x");
+  checkNear(actual.y, expected.second, 1e-3, "applied point y");
+  check(point.elevation && std::abs(*point.elevation - 12.5) < 1e-12,
+        "alignment preserves elevation");
+
+  // A third anchor that misses by 1 m exercises the residual report.
+  gme::AlignAnchor third;
+  third.track = geoFromMercator(track[2].first, track[2].second);
+  third.map = geoFromMercator(expected.first + 1.0, expected.second);
+  anchors.push_back(third);
+  const gme::Similarity fitted = gme::solveSimilarity(anchors);
+  check(fitted.valid, "three anchors solve");
+  check(fitted.residualM > 0.1 && fitted.residualM < 2.0,
+        "third anchor residual is reported");
+
+  std::vector<gme::AlignAnchor> degenerate(2);
+  degenerate[0].track = degenerate[1].track = geoFromMercator(0.0, 0.0);
+  degenerate[0].map = geoFromMercator(10.0, 10.0);
+  degenerate[1].map = geoFromMercator(20.0, 20.0);
+  check(!gme::solveSimilarity(degenerate).valid, "coincident track anchors rejected");
+  check(!gme::solveSimilarity({}).valid, "empty anchor list rejected");
+}
+
 void testUploadedSample() {
   const std::filesystem::path sample =
       "/home/wayne/.trae-cn/attachments/772d226e-d6d0-48fd-bbc9-ae4fb68dd664_312_cargo_01.csv";
@@ -403,6 +472,127 @@ void testYamlRoundTrip() {
   std::filesystem::remove_all(directory, error);
 }
 
+void testYamlProjectMetadata() {
+  const std::filesystem::path directory = temporaryDirectory();
+  gme::Document document;
+  document.name = "yard_project";
+  document.origin = {31.2304, 121.4737, 4.0, true};
+  document.project.id = "cargo_yard";
+  document.project.name = "cargo yard";
+  document.project.createdAt = "2026-12-11T06:00:00Z";
+  document.project.description = "shared tile map for yard tracks";
+  document.basemap.source = "file:///data/tiles/{z}/{x}/{y}.png";
+  document.basemap.centerLatitudeDeg = 31.2309;
+  document.basemap.centerLongitudeDeg = 121.4741;
+  document.basemap.zoom = 16.75;
+  document.basemap.bbox = std::array<double, 4>{121.470, 31.228, 121.478, 31.234};
+  document.basemap.valid = true;
+
+  gme::Lane raw;
+  raw.name = "track_a";
+  raw.kind = "work";
+  raw.status = "raw";
+  raw.sourcePath = "/data/track_a.csv";
+  raw.sourceFormat = "csv";
+  raw.importedAt = "2026-12-11T05:30:00Z";
+  raw.centerline = {enuPoint(0.0, 0.0, document.origin),
+                    enuPoint(10.0, 0.0, document.origin)};
+  raw.alignment.applied = true;
+  raw.alignment.scale = 1.25;
+  raw.alignment.rotationDeg = 12.5;
+  raw.alignment.residualM = 0.75;
+  raw.alignment.appliedAt = "2026-12-11T05:45:00Z";
+  gme::AlignAnchor anchorA;
+  anchorA.track = enuPoint(0.0, 0.0, document.origin);
+  anchorA.map = enuPoint(100.0, 200.0, document.origin);
+  gme::AlignAnchor anchorB;
+  anchorB.track = enuPoint(10.0, 0.0, document.origin);
+  anchorB.map = enuPoint(110.0, 200.0, document.origin);
+  raw.alignment.anchors = {anchorA, anchorB};
+
+  gme::Lane finished;
+  finished.name = "track_b";
+  finished.kind = "charge";
+  finished.status = "final";
+  finished.centerline = {enuPoint(0.0, 0.0, document.origin),
+                         enuPoint(0.0, 10.0, document.origin)};
+
+  document.routes = {raw, finished};
+
+  gme::Poi shared;
+  shared.id = "shared_gate";
+  shared.type = "gate_wait";
+  shared.frame = "local";
+  shared.x = 5.0;
+  shared.y = 0.0;
+  document.pois.push_back(shared);
+
+  gme::Poi trackPoi;
+  trackPoi.id = "track_b_stop";
+  trackPoi.type = "parking";
+  trackPoi.frame = "local";
+  trackPoi.x = 0.0;
+  trackPoi.y = 5.0;
+  trackPoi.scope = "track";
+  trackPoi.trackId = "track_b";
+  document.pois.push_back(trackPoi);
+
+  gme::recomputeDerived(document);
+  const auto path = directory / "project.yaml";
+  gme::writeYaml(document, path);
+  const gme::Document loaded = gme::readYaml(path);
+
+  check(loaded.project.id == "cargo_yard", "YAML project id");
+  check(loaded.project.name == "cargo yard", "YAML project name");
+  check(loaded.project.createdAt == "2026-12-11T06:00:00Z", "YAML project created_at");
+  check(loaded.project.description == "shared tile map for yard tracks",
+        "YAML project description");
+  check(loaded.basemap.valid, "YAML basemap view restored");
+  check(loaded.basemap.source == "file:///data/tiles/{z}/{x}/{y}.png",
+        "YAML basemap source");
+  checkNear(loaded.basemap.centerLatitudeDeg, 31.2309, 1e-9, "YAML basemap center lat");
+  checkNear(loaded.basemap.centerLongitudeDeg, 121.4741, 1e-9, "YAML basemap center lon");
+  checkNear(loaded.basemap.zoom, 16.75, 1e-9, "YAML basemap zoom");
+  check(loaded.basemap.bbox.has_value(), "YAML basemap bbox kept");
+  if (loaded.basemap.bbox) {
+    checkNear((*loaded.basemap.bbox)[0], 121.470, 1e-9, "YAML bbox min lon");
+    checkNear((*loaded.basemap.bbox)[3], 31.234, 1e-9, "YAML bbox max lat");
+  }
+
+  check(loaded.routes.size() == 2, "YAML project keeps both tracks");
+  check(loaded.routes[0].id == 1 && loaded.routes[1].id == 2,
+        "YAML segments get unique track ids");
+  check(loaded.routes[0].status == "raw", "YAML raw track status");
+  check(loaded.routes[1].status == "final", "YAML final track status");
+  check(loaded.routes[1].kind == "charge", "YAML track kind");
+  check(loaded.routes[0].sourceFormat == "csv" &&
+            loaded.routes[0].sourcePath == "/data/track_a.csv",
+        "YAML track source path/format");
+  check(loaded.routes[0].importedAt == "2026-12-11T05:30:00Z",
+        "YAML track imported_at");
+  check(loaded.routes[0].alignment.applied, "YAML alignment applied flag");
+  checkNear(loaded.routes[0].alignment.scale, 1.25, 1e-9, "YAML alignment scale");
+  checkNear(loaded.routes[0].alignment.rotationDeg, 12.5, 1e-9,
+            "YAML alignment rotation");
+  checkNear(loaded.routes[0].alignment.residualM, 0.75, 1e-9,
+            "YAML alignment residual");
+  check(loaded.routes[0].alignment.appliedAt == "2026-12-11T05:45:00Z",
+        "YAML alignment applied_at");
+  check(loaded.routes[0].alignment.anchors.size() == 2, "YAML alignment anchors");
+  if (loaded.routes[0].alignment.anchors.size() == 2) {
+    checkNear(loaded.routes[0].alignment.anchors[1].map.x, 110.0, 1e-6,
+              "YAML alignment map anchor x");
+  }
+  check(!loaded.routes[1].alignment.applied, "YAML keeps unaligned track clean");
+
+  check(loaded.pois[0].scope == "project", "YAML shared POI scope");
+  check(loaded.pois[1].scope == "track" && loaded.pois[1].trackId == "track_b",
+        "YAML track-private POI scope/track_id");
+
+  std::error_code error;
+  std::filesystem::remove_all(directory, error);
+}
+
 void testLoadRtkSampleYaml() {
   const std::filesystem::path mapsDir =
       "/home/wayne/.cache/awtest/ws/autoware/src/local-rtk/rtk_demos/maps";
@@ -417,6 +607,10 @@ void testLoadRtkSampleYaml() {
   check(exampleDoc.origin.valid, "example YAML origin valid");
   check(exampleDoc.routes.size() == 3, "example YAML has 3 segments");
   check(exampleDoc.pois.size() == 3, "example YAML has 3 POIs");
+  check(exampleDoc.routes[0].status == "raw", "missing status defaults to raw");
+  check(exampleDoc.pois[0].scope == "project", "missing POI scope defaults to project");
+  check(exampleDoc.basemap.source.empty() && !exampleDoc.basemap.valid,
+        "missing basemap stays empty");
   check(exampleDoc.routes[2].direction == gme::LaneDirection::Backward,
         "example YAML reverse segment maps to Backward");
   checkNear(exampleDoc.routes[1].speedLimitKph, 3.0 * 3.6, 1e-9,
@@ -468,8 +662,10 @@ int main() {
   testOriginStableAfterDeletingFirstPoint();
   testFormatRoundTrips();
   testMultiRouteAttributesRoundTrip();
+  testAlignmentTransform();
   testUploadedSample();
   testYamlRoundTrip();
+  testYamlProjectMetadata();
   testLoadRtkSampleYaml();
 
   if (failures == 0) {

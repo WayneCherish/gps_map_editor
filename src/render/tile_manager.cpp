@@ -21,6 +21,26 @@ constexpr long kConnectTimeoutSeconds = 5;
 constexpr long kTransferTimeoutSeconds = 15;
 
 std::filesystem::path defaultCacheDirectory() {
+  // GME_TILE_DIR points the tile cache at a project-local mirror, e.g.
+  // map/basemap/tiles, so a checked-out tile set works without network access.
+  if (const char* overrideDir = std::getenv("GME_TILE_DIR");
+      overrideDir != nullptr && overrideDir[0] != '\0') {
+    return std::filesystem::path(overrideDir);
+  }
+  // Running from the repository root (or build/ and build-debug/) should pick
+  // up the bundled mirror automatically.
+  std::error_code error;
+  const std::filesystem::path candidates[] = {
+      std::filesystem::path("map") / "basemap" / "tiles",
+      std::filesystem::path("..") / "map" / "basemap" / "tiles",
+  };
+  for (const std::filesystem::path& candidate : candidates) {
+    if (std::filesystem::is_directory(candidate, error)) {
+      const std::filesystem::path absolute = std::filesystem::absolute(candidate, error);
+      return error ? candidate : absolute;
+    }
+    error.clear();
+  }
   if (const char* home = std::getenv("HOME")) {
     return std::filesystem::path(home) / ".cache" / "gps_map_editor" / "tiles";
   }
@@ -132,10 +152,16 @@ bool TileKey::operator<(const TileKey& other) const {
 TileManager::TileManager(std::size_t memoryCapacity, std::string urlTemplate)
     : memoryCapacity_(std::max<std::size_t>(8, memoryCapacity)),
       urlTemplate_(std::move(urlTemplate)),
+      fallbackUrlTemplate_("https://tile.openstreetmap.org/{z}/{x}/{y}.png"),
       cacheDirectory_(defaultCacheDirectory()) {
   if (const char* overrideUrl = std::getenv("GME_TILE_URL");
       overrideUrl != nullptr && overrideUrl[0] != '\0') {
     urlTemplate_ = overrideUrl;
+  }
+  // Empty GME_TILE_FALLBACK_URL disables the internet fallback (offline tests).
+  if (const char* fallbackUrl = std::getenv("GME_TILE_FALLBACK_URL");
+      fallbackUrl != nullptr) {
+    fallbackUrlTemplate_ = fallbackUrl;
   }
   std::error_code error;
   std::filesystem::create_directories(cacheDirectory_, error);
@@ -228,12 +254,17 @@ GLuint TileManager::textureFor(const TileKey& key) {
   return 0;
 }
 
+void TileManager::setUrlTemplate(std::string urlTemplate) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  urlTemplate_ = std::move(urlTemplate);
+}
+
 void TileManager::enqueue(const TileKey& key) {
   {
     std::lock_guard<std::mutex> lock(mutex_);
     if (stopping_.load() || requested_.count(key) != 0) return;
     requested_.insert(key);
-    pending_.push_back({key, generation_});
+    pending_.push_back({key, generation_, urlTemplate_, fallbackUrlTemplate_});
   }
   queueCondition_.notify_one();
 }
@@ -285,35 +316,48 @@ TileManager::Completion TileManager::fetch(const Request& request) {
   result.key = request.key;
   if (readDisk(request.key, result)) return result;
 
-  const std::string url = tileUrl(urlTemplate_, request.key);
   std::string bytes;
-  char errorBuffer[CURL_ERROR_SIZE]{};
-  CURL* curl = curl_easy_init();
-  if (curl) {
-    curl_easy_setopt(curl, CURLOPT_URL, url.c_str());
-    curl_easy_setopt(curl, CURLOPT_USERAGENT, "gps_map_editor/1.0");
-    curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 1L);
-    curl_easy_setopt(curl, CURLOPT_MAXREDIRS, 3L);
-    curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, kConnectTimeoutSeconds);
-    curl_easy_setopt(curl, CURLOPT_TIMEOUT, kTransferTimeoutSeconds);
-    curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
-    curl_easy_setopt(curl, CURLOPT_ERRORBUFFER, errorBuffer);
-    curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, &appendDownload);
-    curl_easy_setopt(curl, CURLOPT_WRITEDATA, &bytes);
-    const CURLcode status = curl_easy_perform(curl);
-    long httpStatus = 0;
-    curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &httpStatus);
-    curl_easy_cleanup(curl);
-    if (status == CURLE_OK && httpStatus == 200 &&
-        decodeImage(bytes, result.width, result.height, result.rgba)) {
-      result.success = true;
-      writeDisk(request.key, bytes);
-      return result;
-    }
+  if (!request.urlTemplate.empty() &&
+      download(request.urlTemplate, request.key, result, bytes)) {
+    result.success = true;
+    writeDisk(request.key, bytes);
+    return result;
+  }
+  if (!request.fallbackUrlTemplate.empty() &&
+      download(request.fallbackUrlTemplate, request.key, result, bytes)) {
+    result.success = true;
+    // Internet fallback tiles are not persisted so the local mirror keeps
+    // containing only the LAN tile set.
+    return result;
   }
   result.success = false;
   result.rgba.clear();
   return result;
+}
+
+bool TileManager::download(const std::string& urlTemplate, const TileKey& key,
+                           Completion& completion, std::string& bytes) const {
+  const std::string url = tileUrl(urlTemplate, key);
+  bytes.clear();
+  char errorBuffer[CURL_ERROR_SIZE]{};
+  CURL* curl = curl_easy_init();
+  if (curl == nullptr) return false;
+  curl_easy_setopt(curl, CURLOPT_URL, url.c_str());
+  curl_easy_setopt(curl, CURLOPT_USERAGENT, "gps_map_editor/1.0");
+  curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 1L);
+  curl_easy_setopt(curl, CURLOPT_MAXREDIRS, 3L);
+  curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, kConnectTimeoutSeconds);
+  curl_easy_setopt(curl, CURLOPT_TIMEOUT, kTransferTimeoutSeconds);
+  curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
+  curl_easy_setopt(curl, CURLOPT_ERRORBUFFER, errorBuffer);
+  curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, &appendDownload);
+  curl_easy_setopt(curl, CURLOPT_WRITEDATA, &bytes);
+  const CURLcode status = curl_easy_perform(curl);
+  long httpStatus = 0;
+  curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &httpStatus);
+  curl_easy_cleanup(curl);
+  return status == CURLE_OK && httpStatus == 200 &&
+         decodeImage(bytes, completion.width, completion.height, completion.rgba);
 }
 
 std::filesystem::path TileManager::diskPath(const TileKey& key) const {

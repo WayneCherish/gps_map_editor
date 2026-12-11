@@ -33,12 +33,60 @@ struct GeoPoint {
 
 enum class LaneDirection { Forward, Backward, Bidirectional };
 
-// A Lane is one editable route in the document. Several routes may be loaded at
+// One project groups every track that was recorded or edited on the same tile
+// map. The project metadata travels with the map file so the editor can tell
+// which basemap a track belongs to.
+struct ProjectInfo {
+  std::string id;
+  std::string name;
+  std::string createdAt;  // ISO-8601 UTC, e.g. "2026-12-11T06:00:00Z"
+  std::string description;
+};
+
+// Basemap (tile map) the project is edited on. Center/zoom restore the last
+// camera view; source records where the tiles come from.
+struct BasemapInfo {
+  std::string source;  // tile URL template or local tile root
+  double centerLatitudeDeg = 0.0;
+  double centerLongitudeDeg = 0.0;
+  double zoom = 0.0;
+  // min_lon, min_lat, max_lon, max_lat; empty when the extent is unknown.
+  std::optional<std::array<double, 4>> bbox;
+  bool valid = false;  // center/zoom were read from the file
+};
+
+// One anchor pair used by the two-point alignment: a picked track node in the
+// fictitious frame and the matching real position on the tile map.
+struct AlignAnchor {
+  GeoPoint track;
+  GeoPoint map;
+};
+
+// Alignment that was baked into a track's coordinates. Stored so the fitted
+// scale/rotation and the anchor pairs stay traceable after saving.
+struct LaneAlignment {
+  bool applied = false;
+  double scale = 1.0;
+  double rotationDeg = 0.0;
+  double residualM = 0.0;
+  std::string appliedAt;  // ISO-8601 UTC
+  std::vector<AlignAnchor> anchors;
+};
+
+// A Lane is one editable track in the project. Several tracks may be loaded at
 // the same time; they may overlap and are edited independently.
 struct Lane {
   std::int64_t id = 1;
   std::string name = "route";
   std::string kind = "work";  // "work", "charge" or any custom label
+  // Lifecycle: "raw" (imported, untouched), "edited", "final".
+  std::string status = "raw";
+  std::string sourcePath;    // file the track was imported from; empty if native
+  std::string sourceFormat;  // "csv", "geojson", "osm", "yaml", ...
+  std::string importedAt;    // ISO-8601 UTC
+  // Fitted track→map similarity baked into centerline; applied == false when
+  // the track was never aligned.
+  LaneAlignment alignment;
   std::vector<GeoPoint> centerline;
   double width = 3.5;
   double speedLimitKph = 30.0;
@@ -56,6 +104,9 @@ struct Poi {
   std::string type;       // "parking", "gate_wait", ...
   std::string frame;      // "local" -> x/y ; "geo" -> latitude/longitude
   std::string segmentId;  // optional link to a segment id; empty when absent
+  // "project" -> visible on every track; "track" -> only on trackId.
+  std::string scope = "project";
+  std::string trackId;    // segment id of the owning track when scope == "track"
   double x = 0.0;         // ENU east (local frame)
   double y = 0.0;         // ENU north
   double latitudeDeg = 0.0;
@@ -75,6 +126,8 @@ struct LocalOrigin {
 struct Document {
   int schemaVersion = 2;
   std::string name;
+  ProjectInfo project;
+  BasemapInfo basemap;
   LocalOrigin origin;
   std::vector<Lane> routes;
   std::vector<Poi> pois;

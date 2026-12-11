@@ -393,6 +393,29 @@ const char* emitDirection(LaneDirection direction) {
   return direction == LaneDirection::Backward ? "reverse" : "forward";
 }
 
+std::string parseLaneStatus(const std::string& text) {
+  const std::string value = io_detail::lowercase(text);
+  if (value == "raw" || value == "edited" || value == "final") return value;
+  return "raw";
+}
+
+std::string parsePoiScope(const std::string& text) {
+  return io_detail::lowercase(text) == "track" ? "track" : "project";
+}
+
+// Zoom is written with a fixed two-decimal precision so the file stays readable
+// without losing the restored camera scale.
+std::string formatZoom(double value) {
+  std::ostringstream out;
+  out << std::fixed << std::setprecision(2) << value;
+  std::string text = out.str();
+  if (text.find('.') != std::string::npos) {
+    while (!text.empty() && text.back() == '0') text.pop_back();
+    if (!text.empty() && text.back() == '.') text.pop_back();
+  }
+  return text;
+}
+
 }  // namespace
 
 Document readYaml(const std::filesystem::path& path) {
@@ -416,14 +439,88 @@ Document readYaml(const std::filesystem::path& path) {
     }
   }
 
+  if (const YNode* project = findKey(root, "project")) {
+    document.project.id = asString(findKey(*project, "id"));
+    document.project.name = asString(findKey(*project, "name"));
+    document.project.createdAt = asString(findKey(*project, "created_at"));
+    document.project.description = asString(findKey(*project, "description"));
+    if (document.name.empty()) document.name = document.project.name;
+  }
+
+  if (const YNode* basemap = findKey(root, "basemap")) {
+    document.basemap.source = asString(findKey(*basemap, "source"));
+    const YNode* center = findKey(*basemap, "center");
+    if (center != nullptr && center->type == YNode::Map) {
+      document.basemap.centerLatitudeDeg = asDouble(findKey(*center, "latitude"), 0.0);
+      document.basemap.centerLongitudeDeg = asDouble(findKey(*center, "longitude"), 0.0);
+      document.basemap.valid = true;
+    }
+    if (const YNode* zoom = findKey(*basemap, "zoom")) {
+      document.basemap.zoom = asDouble(zoom, 0.0);
+    }
+    if (const YNode* bbox = findKey(*basemap, "bbox")) {
+      if (bbox->type == YNode::Seq && bbox->seq.size() == 4) {
+        std::array<double, 4> extent{};
+        bool complete = true;
+        for (std::size_t i = 0; i < extent.size(); ++i) {
+          const YNode& item = bbox->seq[i];
+          if (item.type != YNode::Scalar) {
+            complete = false;
+            break;
+          }
+          extent[i] = asDouble(&item, std::numeric_limits<double>::quiet_NaN());
+          if (!std::isfinite(extent[i])) complete = false;
+        }
+        if (complete) document.basemap.bbox = extent;
+      }
+    }
+  }
+
   document.routes.clear();
   if (const YNode* segments = findKey(root, "segments")) {
     if (segments->type == YNode::Seq) {
       for (const YNode& segment : segments->seq) {
         if (segment.type != YNode::Map) continue;
         Lane lane;
-        lane.name = asString(findKey(segment, "id"), "segment");
-        lane.kind = "work";
+        lane.id = static_cast<std::int64_t>(document.routes.size()) + 1;
+        const std::string segmentId = asString(findKey(segment, "id"), "segment");
+        lane.name = asString(findKey(segment, "name"), segmentId);
+        lane.kind = asString(findKey(segment, "kind"), "work");
+        lane.status = parseLaneStatus(asString(findKey(segment, "status"), "raw"));
+        if (const YNode* source = findKey(segment, "source")) {
+          if (source->type == YNode::Map) {
+            lane.sourcePath = asString(findKey(*source, "path"));
+            lane.sourceFormat = asString(findKey(*source, "format"));
+            lane.importedAt = asString(findKey(*source, "imported_at"));
+          }
+        }
+        if (const YNode* alignment = findKey(segment, "alignment")) {
+          lane.alignment.scale = asDouble(findKey(*alignment, "scale"), 1.0);
+          lane.alignment.rotationDeg =
+              asDouble(findKey(*alignment, "rotation_deg"), 0.0);
+          lane.alignment.residualM = asDouble(findKey(*alignment, "residual_m"), 0.0);
+          lane.alignment.appliedAt = asString(findKey(*alignment, "applied_at"));
+          if (const YNode* anchors = findKey(*alignment, "anchors")) {
+            if (anchors->type == YNode::Seq) {
+              for (const YNode& node : anchors->seq) {
+                if (node.type != YNode::Map) continue;
+                const YNode* track = findKey(node, "track");
+                const YNode* map = findKey(node, "map");
+                if (track == nullptr || map == nullptr) continue;
+                AlignAnchor anchor;
+                anchor.track.latitudeDeg =
+                    asDouble(findKey(*track, "latitude"), 0.0);
+                anchor.track.longitudeDeg =
+                    asDouble(findKey(*track, "longitude"), 0.0);
+                anchor.map.latitudeDeg = asDouble(findKey(*map, "latitude"), 0.0);
+                anchor.map.longitudeDeg =
+                    asDouble(findKey(*map, "longitude"), 0.0);
+                lane.alignment.anchors.push_back(anchor);
+              }
+            }
+          }
+          lane.alignment.applied = lane.alignment.anchors.size() >= 2;
+        }
         lane.direction = parseDirection(asString(findKey(segment, "direction"), "forward"));
         const double speedLimitMps =
             asDouble(findKey(segment, "speed_limit_mps"), lane.speedLimitKph / 3.6);
@@ -462,6 +559,9 @@ Document readYaml(const std::filesystem::path& path) {
         if (const YNode* segmentId = findKey(node, "segment_id")) {
           poi.segmentId = segmentId->scalar;
         }
+        poi.scope = parsePoiScope(asString(findKey(node, "scope"), "project"));
+        poi.trackId = asString(findKey(node, "track_id"));
+        if (poi.scope == "track" && poi.trackId.empty()) poi.trackId = poi.segmentId;
         if (const YNode* yaw = findKey(node, "yaw_deg")) poi.yawDeg = asDouble(yaw, 0.0);
         if (const YNode* gate = findKey(node, "gate_id")) poi.gateId = gate->scalar;
         if (const YNode* note = findKey(node, "note")) poi.note = note->scalar;
@@ -499,6 +599,18 @@ Document readYaml(const std::filesystem::path& path) {
           point.x = enu.east;
           point.y = enu.north;
         }
+      }
+      for (AlignAnchor& anchor : lane.alignment.anchors) {
+        const EnuPoint trackEnu = converter.toEnu(
+            {anchor.track.latitudeDeg, anchor.track.longitudeDeg,
+             converter.origin().elevation});
+        anchor.track.x = trackEnu.east;
+        anchor.track.y = trackEnu.north;
+        const EnuPoint mapEnu = converter.toEnu(
+            {anchor.map.latitudeDeg, anchor.map.longitudeDeg,
+             converter.origin().elevation});
+        anchor.map.x = mapEnu.east;
+        anchor.map.y = mapEnu.north;
       }
     }
     for (Poi& poi : document.pois) {
@@ -556,6 +668,19 @@ std::string yamlScalar(const std::string& value) {
   return out;
 }
 
+// Always-quoted scalar for timestamp-like text so YAML readers keep it as a
+// string instead of resolving it to a date type.
+std::string yamlQuoted(const std::string& value) {
+  std::string out = "\"";
+  for (char c : value) {
+    if (c == '"') out += "\\\"";
+    else if (c == '\\') out += "\\\\";
+    else out.push_back(c);
+  }
+  out.push_back('"');
+  return out;
+}
+
 std::string documentName(const Document& document) {
   if (!document.name.empty()) return document.name;
   if (!document.routes.empty() && !document.routes.front().name.empty()) {
@@ -576,6 +701,39 @@ void writeYaml(const Document& document, const std::filesystem::path& path) {
 
   out << "format_version: \"1.0\"\n";
   out << "name: " << yamlScalar(documentName(output)) << '\n';
+
+  out << "project:\n";
+  out << "  id: "
+      << yamlScalar(output.project.id.empty() ? path.stem().string() : output.project.id)
+      << '\n';
+  out << "  name: "
+      << yamlScalar(output.project.name.empty() ? documentName(output) : output.project.name)
+      << '\n';
+  if (!output.project.createdAt.empty()) {
+    out << "  created_at: " << yamlQuoted(output.project.createdAt) << '\n';
+  }
+  if (!output.project.description.empty()) {
+    out << "  description: " << yamlScalar(output.project.description) << '\n';
+  }
+
+  if (!output.basemap.source.empty() || output.basemap.valid ||
+      output.basemap.bbox.has_value()) {
+    out << "basemap:\n";
+    if (!output.basemap.source.empty()) {
+      out << "  source: " << yamlScalar(output.basemap.source) << '\n';
+    }
+    if (output.basemap.valid) {
+      out << "  center: {latitude: " << output.basemap.centerLatitudeDeg
+          << ", longitude: " << output.basemap.centerLongitudeDeg << "}\n";
+      out << "  zoom: " << formatZoom(output.basemap.zoom) << '\n';
+    }
+    if (output.basemap.bbox.has_value()) {
+      const std::array<double, 4>& bbox = *output.basemap.bbox;
+      out << "  bbox: [" << bbox[0] << ", " << bbox[1] << ", " << bbox[2] << ", " << bbox[3]
+          << "]\n";
+    }
+  }
+
   out << "projection:\n";
   out << "  type: enu\n";
   out << "  origin:\n";
@@ -594,6 +752,10 @@ void writeYaml(const Document& document, const std::filesystem::path& path) {
       if (!poi.segmentId.empty()) {
         out << "    segment_id: " << yamlScalar(poi.segmentId) << '\n';
       }
+      if (poi.scope == "track") {
+        out << "    scope: track\n";
+        if (!poi.trackId.empty()) out << "    track_id: " << yamlScalar(poi.trackId) << '\n';
+      }
       if (poi.frame == "geo") {
         out << "    latitude: " << poi.latitudeDeg << '\n';
         out << "    longitude: " << poi.longitudeDeg << '\n';
@@ -610,6 +772,38 @@ void writeYaml(const Document& document, const std::filesystem::path& path) {
   out << "segments:\n";
   for (const Lane& lane : output.routes) {
     out << "  - id: " << yamlScalar(lane.name.empty() ? "route" : lane.name) << '\n';
+    out << "    kind: " << yamlScalar(lane.kind.empty() ? "work" : lane.kind) << '\n';
+    out << "    status: " << yamlScalar(parseLaneStatus(lane.status)) << '\n';
+    if (!lane.sourcePath.empty() || !lane.sourceFormat.empty() ||
+        !lane.importedAt.empty()) {
+      out << "    source:\n";
+      if (!lane.sourcePath.empty()) {
+        out << "      path: " << yamlScalar(lane.sourcePath) << '\n';
+      }
+      if (!lane.sourceFormat.empty()) {
+        out << "      format: " << yamlScalar(lane.sourceFormat) << '\n';
+      }
+      if (!lane.importedAt.empty()) {
+        out << "      imported_at: " << yamlQuoted(lane.importedAt) << '\n';
+      }
+    }
+    if (lane.alignment.applied && lane.alignment.anchors.size() >= 2) {
+      out << "    alignment:\n";
+      out << "      mode: similarity\n";
+      out << "      scale: " << lane.alignment.scale << '\n';
+      out << "      rotation_deg: " << lane.alignment.rotationDeg << '\n';
+      out << "      residual_m: " << lane.alignment.residualM << '\n';
+      if (!lane.alignment.appliedAt.empty()) {
+        out << "      applied_at: " << yamlQuoted(lane.alignment.appliedAt) << '\n';
+      }
+      out << "      anchors:\n";
+      for (const AlignAnchor& anchor : lane.alignment.anchors) {
+        out << "        - track: {latitude: " << anchor.track.latitudeDeg
+            << ", longitude: " << anchor.track.longitudeDeg << "}\n";
+        out << "          map: {latitude: " << anchor.map.latitudeDeg
+            << ", longitude: " << anchor.map.longitudeDeg << "}\n";
+      }
+    }
     out << "    direction: " << emitDirection(lane.direction) << '\n';
     out << "    speed_limit_mps: " << (lane.speedLimitKph / 3.6) << '\n';
     out << "    frame: local\n";

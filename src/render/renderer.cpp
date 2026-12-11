@@ -128,6 +128,8 @@ void Renderer::resize(int framebufferWidth, int framebufferHeight) {
   if (solidProgram_ == 0) initializeGraphics();
 }
 
+void Renderer::setTileUrl(const std::string& url) { tileManager_.setUrlTemplate(url); }
+
 void Renderer::initializeGraphics() {
   solidProgram_ = linkProgram(kSolidVertexShader, kSolidFragmentShader);
   tileProgram_ = linkProgram(kTileVertexShader, kTileFragmentShader);
@@ -304,6 +306,16 @@ void Renderer::drawDocument(const Document& document, const Camera& camera,
 
   drawPoiMarkers(document, camera);
 
+  if (!state.alignPreview.empty()) {
+    drawWorldPolyline(state.alignPreview, camera, 3.0F, {0.25F, 0.95F, 0.95F, 0.55F});
+  }
+  for (const Vec2& point : state.alignTrackPoints) {
+    drawCircle(camera.worldToScreen(point), 6.0F, {1.0F, 0.35F, 0.35F, 0.95F});
+  }
+  for (const Vec2& point : state.alignMapPoints) {
+    drawCircle(camera.worldToScreen(point), 6.0F, {0.30F, 1.0F, 0.55F, 0.95F});
+  }
+
   if (state.boxSelecting) {
     const float x = std::min(state.boxX0, state.boxX1);
     const float y = std::min(state.boxY0, state.boxY1);
@@ -342,7 +354,10 @@ void Renderer::drawDiamond(Vec2 center, float radius, const Color& color) {
 }
 
 void Renderer::drawPoiMarkers(const Document& document, const Camera& camera) {
+  const std::string& activeTrack = document.lane().name;
   for (const Poi& poi : document.pois) {
+    // Track-private POIs only show while their track is the active one.
+    if (poi.scope == "track" && !poi.trackId.empty() && poi.trackId != activeTrack) continue;
     double latitude = poi.latitudeDeg;
     double longitude = poi.longitudeDeg;
     if (latitude == 0.0 && longitude == 0.0) {

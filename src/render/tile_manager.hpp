@@ -33,9 +33,12 @@ struct TileKey {
 
 class TileManager {
  public:
+  // Primary source is the LAN tile service used by map/basemap/index.html; the
+  // internet fallback is only touched when that service cannot supply a tile.
   explicit TileManager(
       std::size_t memoryCapacity = 192,
-      std::string urlTemplate = "https://tile.openstreetmap.org/{z}/{x}/{y}.png");  ~TileManager();
+      std::string urlTemplate = "http://172.16.11.101:28080/tiles/{z}/{x}/{y}.png?v=2");
+  ~TileManager();
 
   TileManager(const TileManager&) = delete;
   TileManager& operator=(const TileManager&) = delete;
@@ -44,6 +47,9 @@ class TileManager {
   void setVisibleTiles(const std::vector<TileKey>& visible);
   void processCompleted();
   GLuint textureFor(const TileKey& key);
+  // Switches the online tile source for subsequent requests; local disk tiles
+  // are always tried first, so a missing mirror tile falls back to this URL.
+  void setUrlTemplate(std::string urlTemplate);
   // Stops workers and deletes textures; must run while the GL context is current.
   void shutdown();
 
@@ -54,6 +60,8 @@ class TileManager {
   struct Request {
     TileKey key;
     std::uint64_t generation = 0;
+    std::string urlTemplate;
+    std::string fallbackUrlTemplate;
   };
   struct Completion {
     TileKey key;
@@ -69,6 +77,8 @@ class TileManager {
 
   void workerLoop();
   Completion fetch(const Request& request);
+  bool download(const std::string& urlTemplate, const TileKey& key,
+                Completion& completion, std::string& bytes) const;
   std::filesystem::path diskPath(const TileKey& key) const;
   bool readDisk(const TileKey& key, Completion& completion) const;
   void writeDisk(const TileKey& key, const std::string& bytes) const;
@@ -78,6 +88,7 @@ class TileManager {
 
   const std::size_t memoryCapacity_;
   std::string urlTemplate_;
+  std::string fallbackUrlTemplate_;
   const std::filesystem::path cacheDirectory_;
   std::atomic<bool> stopping_{false};
   bool shutdownDone_ = false;

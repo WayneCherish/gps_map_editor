@@ -1,0 +1,13 @@
+# 本地瓦片镜像状态，由 fetch_tiles.sh 生成，请勿手工编辑。
+status: complete
+source: "http://172.16.11.101:28080/tiles/{z}/{x}/{y}.png?v=2"
+extent: [121.728515625, 31.05293398570515, 121.904296875, 31.203404950917392]
+zoom: {min: 12, max: 19}
+layout: tiles/{z}/{x}/{y}.png
+tiles_expected: 88408
+tiles_present: 19977
+tiles_unavailable: 68431
+tiles_failed: 0
+bytes: 99482965
+updated_at: "2026-12-11T09:54:42Z"
+usage: "export GME_TILE_DIR=/home/wayne/.cache/awtest/ws/autoware/src/local/tools/gps_map_editor/map/basemap/tiles"

@@ -1,0 +1,58 @@
+# 阶段 2 示例地图：用于验证加载 / 投影 / 20cm 插值 / POI 解析
+# 段内为直线（便于验证 yaw 连续），段间刻意保留 90° 转角（验证交界跳变分类）
+format_version: "1.0"
+name: stage2_example
+
+projection:
+  type: enu
+  origin:
+    latitude: 31.230400
+    longitude: 121.473700
+    altitude: 4.0
+
+pois:
+  - id: parking_start
+    type: parking
+    frame: geo
+    latitude: 31.230400
+    longitude: 121.473700
+    yaw_deg: 90.0
+    note: "起点停车位（geo 坐标，用于验证 GPS→XY）"
+  - id: gate_left_in
+    type: gate_wait
+    frame: local
+    x: 26.0
+    y: 0.0
+    gate_id: left
+    note: "主道上的闸机等待点"
+  - id: parking_end
+    type: parking
+    frame: local
+    x: 36.0
+    y: 8.0
+    note: "终点停车位（倒车入位）"
+
+segments:
+  - id: egress_parking
+    direction: forward
+    speed_limit_mps: 1.0
+    frame: local
+    points:
+      - {x: 0.0, y: 0.0}
+      - {x: 6.0, y: 0.0}
+
+  - id: main_lane
+    direction: forward
+    speed_limit_mps: 3.0
+    frame: local
+    points:
+      - {x: 6.0, y: 0.0}
+      - {x: 36.0, y: 0.0}
+
+  - id: reverse_parking
+    direction: reverse
+    speed_limit_mps: 0.5
+    frame: local
+    points:
+      - {x: 36.0, y: 0.0}
+      - {x: 36.0, y: 8.0}

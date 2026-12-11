@@ -28,6 +28,12 @@ struct RenderState {
   float boxY0 = 0.0F;
   float boxX1 = 0.0F;
   float boxY1 = 0.0F;
+
+  // Two-point alignment preview: transformed track (Web Mercator metres) and
+  // the picked anchors on the track (red) and on the map (green).
+  std::vector<Vec2> alignPreview;
+  std::vector<Vec2> alignTrackPoints;
+  std::vector<Vec2> alignMapPoints;
 };
 
 class Renderer {
@@ -39,6 +45,8 @@ class Renderer {
   Renderer& operator=(const Renderer&) = delete;
 
   void resize(int framebufferWidth, int framebufferHeight);
+  // Switches the online tile source; local disk tiles are always preferred.
+  void setTileUrl(const std::string& url);
   // Releases OpenGL resources; call while the context is still current.
   void shutdown();
   void render(const Document& document, const Camera& camera, const RenderState& state,

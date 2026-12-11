@@ -13,3 +13,8 @@ cmake-build-*/
 *.so
 *.swp
 .DS_Store
+
+# Downloaded tile mirror (regenerate with map/basemap/fetch_tiles.sh)
+map/basemap/tiles/
+map/basemap/.tile_unavailable.txt
+map/basemap/.tile_failed.txt

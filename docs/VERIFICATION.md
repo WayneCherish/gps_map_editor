@@ -33,6 +33,8 @@ SAMPLE="/home/wayne/.trae-cn/attachments/772d226e-d6d0-48fd-bbc9-ae4fb68dd664_31
 | 15 | GUI 快捷键面板与点位属性 |
 | 16 | 多线路导入、分别编辑与拼接 |
 | 17 | 地图动态加载 / 切换 |
+| 18 | project 元数据与轨迹状态往返 |
+| 19 | 两点对齐虚构轨迹到真实瓦片地图 |
 
 ---
 
@@ -60,6 +62,8 @@ SAMPLE="/home/wayne/.trae-cn/attachments/772d226e-d6d0-48fd-bbc9-ae4fb68dd664_31
 需要图形会话（有 `DISPLAY`）：
 
 ```bash
+cd /home/wayne/.cache/awtest/ws/autoware/src/local/tools/gps_map_editor
+SAMPLE="/home/wayne/.trae-cn/attachments/772d226e-d6d0-48fd-bbc9-ae4fb68dd664_312_cargo_01.csv"
 ./build-debug/gps_map_editor "$SAMPLE"
 ```
 
@@ -379,16 +383,126 @@ find ~/.cache/gps_map_editor/tiles -name '*.png' | wc -l
 
 预期：窗口内底图变为蓝灰色块（不再全灰）；缓存目录出现约 40 张 `z/x/y.png`（数量随窗口大小与缩放变化）。
 
+GME\_TILE\_URL='<http://127.0.0.1:8766/{z}/{x}/{y}.png>' ./build-debug/gps\_map\_editor map/demo\_waypoints\_debug.yaml
+
+> 注意：这些纯色 mock 瓦片会留在默认缓存里，并按 `z/x/y` 命中。之后用真实底图前必须清空（`rm -rf ~/.cache/gps_map_editor/tiles`）或改用 `GME_TILE_DIR` 指向 `map/basemap/tiles`，否则会看到成片纯色块，看起来像“底图下载不全”。
+
 3. 验证磁盘缓存可复用：断开本地服务后再启动，底图仍能从缓存显示。
+
+4. 仓库自带的离线瓦片（z12–19）：
+
+```bash
+./map/basemap/fetch_tiles.sh        # 已存在的瓦片跳过，可重复运行
+cat map/basemap/manifest.yaml       # 状态：source / extent / zoom / 数量 / 体积 / 更新时间
+GME_TILE_DIR="$PWD/map/basemap/tiles" \
+GME_TILE_URL='http://127.0.0.1:1/{z}/{x}/{y}.png' \
+GME_TILE_FALLBACK_URL='' \
+  timeout 8 ./build-debug/gps_map_editor /tmp/gme_airport.yaml
+```
+
+预期：`manifest.yaml` 为 `status: complete`，`zoom {min: 12, max: 19}`、`tiles_present: 19977`、`tiles_unavailable: 68431`（服务实际覆盖 `121.7731–121.8569E / 31.1035–31.1752N`，小于声明 extent）、`tiles_failed: 0`、`bytes` 约 95 MB；把 `GME_TILE_URL` 指向不可达地址后，默认 `zoom 18` 底图仍能正常显示（只读 `map/basemap/tiles`）。`map/basemap/index.html` 是同一套瓦片的 maptalks 查看器，可直接用浏览器打开核对范围与取点。
+
+5. 自动使用本地镜像 + 在线补齐（不设任何环境变量，从仓库根目录启动）：
+
+```bash
+# 删除一张视野内的 z18 瓦片，重启后应由工程 basemap.source（内网服务）重新下载并写回原路径
+rm map/basemap/tiles/18/219749/107181.png
+timeout 8 ./build-debug/gps_map_editor /tmp/gme_airport.yaml
+ls -l map/basemap/tiles/18/219749/107181.png
+
+# 只读本地镜像的证据：禁用回退后仍能看到对 map/basemap/tiles 的 openat
+GME_TILE_URL='http://127.0.0.1:1/{z}/{x}/{y}.png' GME_TILE_FALLBACK_URL='' \
+  strace -f -e trace=openat -o /tmp/trace.txt timeout 5 ./build-debug/gps_map_editor /tmp/gme_airport.yaml
+grep -c 'map/basemap/tiles' /tmp/trace.txt
+```
+
+预期：被删除的瓦片重新出现且 md5 不变；`grep` 计数大于 0。瓦片目录优先级为 `GME_TILE_DIR` > 当前目录的 `map/basemap/tiles`（或 `../map/basemap/tiles`）> `~/.cache/gps_map_editor/tiles`；在线源优先级为 `GME_TILE_URL` > 工程 `basemap.source` > 内置内网瓦片服务 > 互联网 OpenStreetMap（回退瓦片只显示不落盘）。
 
 ---
 
+2026年12月11日
+
+wayne\@wayne-NUC:\~/.cache/awtest/ws/autoware/src/local/tools/gps\_map\_editor$ ./map/basemap/fetch_tiles.sh        # 已存在的瓦片跳过，可重复运行
+cat map/basemap/manifest.yaml       # 状态：source / extent / zoom / 数量 / 体积 / 更新时间
+GME_TILE_DIR="$PWD/map/basemap/tiles" \
+GME\_TILE\_URL='<http://127.0.0.1:1/{z}/{x}/{y}.png>' \
+GME\_TILE\_FALLBACK\_URL='' \
+timeout 8 ./build-debug/gps\_map\_editor /tmp/gme\_airport.yaml
+z12: x 3433-3435, y 1674-1676 -> 9 tiles
+z13: x 6866-6870, y 3348-3352 -> 25 tiles
+z14: x 13732-13740, y 6696-6704 -> 81 tiles
+z15: x 27464-27480, y 13392-13408 -> 289 tiles
+z16: x 54928-54960, y 26784-26816 -> 1089 tiles
+z17: x 109856-109920, y 53568-53632 -> 4225 tiles
+downloading 5718 tiles from <http://172.16.11.101:28080> (parallel 8) ...
+pending: 1311 (skipped known 404)
+done: 1311 present, 68431 unavailable (404), 0 failed, 95M
+
+# 本地瓦片镜像状态，由 fetch\_tiles.sh 生成，请勿手工编辑。
+
+status: complete
+source: "<http://172.16.11.101:28080/tiles/{z}/{x}/{y}.png?v=2>"
+extent: \[121.728515625, 31.05293398570515, 121.904296875, 31.203404950917392]
+zoom: {min: 12, max: 17}
+layout: tiles/{z}/{x}/{y}.png
+tiles\_expected: 5718
+tiles\_present: 1311
+tiles\_unavailable: 68431
+tiles\_failed: 0
+bytes: 99482965
+updated\_at: "2026-12-11T09:41:46Z"
+usage: "export GME\_TILE\_DIR=/home/wayne/.cache/awtest/ws/autoware/src/local/tools/gps\_map\_editor/map/basemap/tiles"
+wayne\@wayne-NUC:~~/.cache/awtest/ws/autoware/src/local/tools/gps\_map\_editor~~$ GME_TILE_DIR="$PWD/map/basemap/tiles" GME\_TILE\_URL='<http://127.0.0.1:1/{z}/{x}/{y}.png>' GME\_TILE\_FALLBACK\_URL='' timeout 8 ./build-debug/gps\_map\_editor map/demo\_waypoints\_debug.yaml
+wayne\@wayne-NUC:/.cache/awtest/ws/autoware/src/local/tools/gps\_map\_editor$ GME_TILE_DIR="$PWD/map/basemap/tiles" GME\_TILE\_URL='<http://127.0.0.1:1/{z}/{x}/{y}.png>' GME\_TILE\_FALLBACK\_URL='' ./build-debug/gps\_map\_editor map/demo\_waypoints\_debug.yaml
+wayne\@wayne-NUC:~~/.cache/awtest/ws/autoware/src/local/tools/gps\_map\_editor~~$ GME_TILE_URL='http://127.0.0.1:8766/{z}/{x}/{y}.png' timeout 8 ./build-debug/gps_map_editor "$SAMPLE"^C
+wayne\@wayne-NUC:/.cache/awtest/ws/autoware/src/local/tools/gps\_map\_editor$ GME_TILE_URL='http://127.0.0.1:8766/{z}/{x}/{y}.png' timeout 8 ./build-debug/gps_map_editor map/demo_waypoints_debug.yaml 
+wayne@wayne-NUC:~/.cache/awtest/ws/autoware/src/local/tools/gps_map_editor$ GME\_TILE\_URL='<http://127.0.0.1:8766/{z}/{x}/{y}.png>' ./build-debug/gps\_map\_editor map/demo\_waypoints\_debug.yaml
+^C
+wayne\@wayne-NUC:\~/.cache/awtest/ws/autoware/src/local/tools/gps\_map\_editor$ ./map/basemap/fetch_tiles.sh    
+z12: x 3433-3435, y 1674-1676 -> 9 tiles
+z13: x 6866-6870, y 3348-3352 -> 25 tiles
+z14: x 13732-13740, y 6696-6704 -> 81 tiles
+z15: x 27464-27480, y 13392-13408 -> 289 tiles
+z16: x 54928-54960, y 26784-26816 -> 1089 tiles
+z17: x 109856-109920, y 53568-53632 -> 4225 tiles
+downloading 5718 tiles from http://172.16.11.101:28080 (parallel 8) ...
+pending: 1311 (skipped known 404)
+done: 1311 present, 68431 unavailable (404), 0 failed, 95M
+wayne@wayne-NUC:~/.cache/awtest/ws/autoware/src/local/tools/gps_map_editor$ cat map/basemap/manifest.yaml # 状态：source / extent / zoom / 数量 / 体积 / 更新时间
+
+# 本地瓦片镜像状态，由 fetch\_tiles.sh 生成，请勿手工编辑。
+
+status: complete
+source: "<http://172.16.11.101:28080/tiles/{z}/{x}/{y}.png?v=2>"
+extent: \[121.728515625, 31.05293398570515, 121.904296875, 31.203404950917392]
+zoom: {min: 12, max: 17}
+layout: tiles/{z}/{x}/{y}.png
+tiles\_expected: 5718
+tiles\_present: 1311
+tiles\_unavailable: 68431
+tiles\_failed: 0
+bytes: 99482965
+updated\_at: "2026-12-11T09:47:17Z"
+usage: "export GME\_TILE\_DIR=/home/wayne/.cache/awtest/ws/autoware/src/local/tools/gps\_map\_editor/map/basemap/tiles"
+wayne\@wayne-NUC:~~/.cache/awtest/ws/autoware/src/local/tools/gps\_map\_editor~~$ GME_TILE_DIR="$PWD/map/basemap/tiles" \
+wayne\@wayne-NUC:/.cache/awtest/ws/autoware/src/local/tools/gps\_map\_editor$ GME_TILE_URL='http://127.0.0.1:1/{z}/{x}/{y}.png' \
+wayne@wayne-NUC:~/.cache/awtest/ws/autoware/src/local/tools/gps_map_editor$ GME\_TILE\_FALLBACK\_URL='' \
+timeout 8 ./build-debug/gps\_map\_editor map/demo\_waypoints\_debug.yaml
+wayne\@wayne-NUC:\~/.cache/awtest/ws/autoware/src/local/tools/gps\_map\_editor\$ GME\_TILE\_FALLBACK\_URL=GME\_TILE\_DIR ./build-debug/gps\_map\_editor map/demo\_waypoints\_debug.yaml
+
+<br />
+
 ## 步骤 14：离线 / 失败占位
 
-不设置 `GME_TILE_URL`，或把它指向不可达地址：
+GME\_TILE\_DIR="\$PWD/map/basemap/tiles" GME\_TILE\_URL='<http://127.0.0.1:1/{z}/{x}/{y}.png>' GME\_TILE\_FALLBACK\_URL='' ./build-debug/gps\_map\_editor map/demo\_waypoints\_debug.yaml
+
+<br />
+
+不设置 `GME_TILE_URL`，或把它指向不可达地址（同时禁用互联网回退，否则会去拉 OSM）：
 
 ```bash
-GME_TILE_URL='http://127.0.0.1:1/{z}/{x}/{y}.png' timeout 6 ./build-debug/gps_map_editor "$SAMPLE"; echo "exit=$?"
+GME_TILE_URL='http://127.0.0.1:1/{z}/{x}/{y}.png' GME_TILE_FALLBACK_URL='' \
+  timeout 6 ./build-debug/gps_map_editor "$SAMPLE"; echo "exit=$?"
 ```
 
 预期：程序不崩溃（`timeout` 返回 124），底图为灰色占位，轨迹与状态栏正常。
@@ -436,6 +550,8 @@ GME_TILE_URL='http://127.0.0.1:1/{z}/{x}/{y}.png' timeout 6 ./build-debug/gps_ma
 cd /home/wayne/.cache/awtest/ws/autoware/src/local/tools/gps_map_editor
 export LD_LIBRARY_PATH="$PWD/.deps/root/usr/lib/x86_64-linux-gnu"
 ./build-debug/gps_map_editor "/home/wayne/.cache/awtest/ws/autoware/src/local-rtk/rtk_demos/maps/example_waypoints.yaml"
+
+./build-debug/gps_map_editor "/home/wayne/文档/Trae-CN/temp_20261128_01/sample-map/demo_waypoints_debug.yaml"
 ```
 
 2. 验证替换式打开 + 视图自动跟随：`Ctrl+O`，输入 demo 路径，Enter：
@@ -455,6 +571,68 @@ export LD_LIBRARY_PATH="$PWD/.deps/root/usr/lib/x86_64-linux-gnu"
 
 ---
 
+## 步骤 18：project 元数据与轨迹状态往返
+
+1. 准备一个可写目录，并用既有样例地图启动编辑器：
+
+```bash
+cd /home/wayne/.cache/awtest/ws/autoware/src/local/tools/gps_map_editor
+export LD_LIBRARY_PATH="$PWD/.deps/root/usr/lib/x86_64-linux-gnu"
+mkdir -p /tmp/gme_verify && cp map/example_waypoints.yaml /tmp/gme_verify/base.yaml
+./build-debug/gps_map_editor /tmp/gme_verify/base.yaml
+```
+
+2. `Ctrl+Shift+O` 导入一条 CSV（例如 `map/772d226e-d6d0-48fd-bbc9-ae4fb68dd664_312_cargo_01.csv`），导入后 `:track` 应显示该轨迹 `status raw`，并带 `<- <绝对路径> (csv)` 与 `@ <UTC 时间>`。
+3. 拖动一个节点或执行 `:dedup distance=0.05`，把当前轨迹从 `raw` 变为 `edited`。
+4. `:track`：状态栏应显示 `project ... | tracks N | pois A shared B track-private C`，并显示当前轨迹 `status edited` 与来源信息。
+5. `Ctrl+S`，保存路径输入 `/tmp/gme_verify/yard.yaml`（此时 project id 缺省取文件名 `yard`），再检查文件头：
+
+```bash
+sed -n '1,20p' /tmp/gme_verify/yard.yaml
+```
+
+应包含 `project: {id, name, created_at}`、`basemap: {source, center, zoom, bbox}`，以及每段轨迹的 `kind` / `status` / `source: {path, format, imported_at}`。
+
+6. `Ctrl+O` 重新打开 `/tmp/gme_verify/yard.yaml`：
+   - 相机按 `basemap.center/zoom` 还原（不再自动框选）；按 `F` 可手动框选。
+   - `:track` 显示的 project id / 轨迹状态 / 来源与保存前一致。
+   - 手写 `scope: track` + `track_id` 的 POI 只在对应轨迹上出现，`scope: project`（或省略）的 POI 在任意轨迹下都显示。
+
+对应实现：[document.hpp](file:///home/wayne/.cache/awtest/ws/autoware/src/local/tools/gps_map_editor/src/core/document.hpp)、[yaml_io.cpp](file:///home/wayne/.cache/awtest/ws/autoware/src/local/tools/gps_map_editor/src/io/yaml_io.cpp)、[application.cpp `importPath` / `prepareProjectForSave` / `applyProjectView`](file:///home/wayne/.cache/awtest/ws/autoware/src/local/tools/gps_map_editor/src/app/application.cpp)。
+
+---
+
+## 步骤 19：两点对齐虚构轨迹到真实瓦片地图
+
+1. 用内网瓦片源打开演示工程（含一条虚构轨迹 `/tmp/gme_airport.yaml`）：
+
+```bash
+cd /home/wayne/.cache/awtest/ws/autoware/src/local/tools/gps_map_editor
+export LD_LIBRARY_PATH="$PWD/.deps/root/usr/lib/x86_64-linux-gnu"
+export DISPLAY=:0
+export GME_TILE_URL='http://172.16.11.101:28080/tiles/{z}/{x}/{y}.png?v=2'
+./build-debug/gps_map_editor /tmp/gme_airport.yaml
+```
+
+2. 按 `A`，状态栏出现 `align: click track point 1`。
+3. 左键点轨迹上的一个节点（红色圆点），再在底图上点它的真实对应位置（绿色圆点）；重复一次选第二组点。
+4. 两组点完成后出现青色半透明预览，状态栏显示 `align preview: scale ... rotation ... deg residual ... m`。按 `T` 再选第三组点，`residual` 应变为非零，用于校验。
+5. `Enter` 应用：轨迹跳到真实位置，状态栏显示 `aligned track: scale ... rotation ... deg residual ... m (Ctrl+Z undoes)`；`Ctrl+Z` 可撤销。
+6. `Ctrl+S` 保存为 `/tmp/gme_verify/aligned.yaml`，检查 segment 下的对齐块：
+
+```bash
+grep -A12 'alignment:' /tmp/gme_verify/aligned.yaml
+```
+
+应包含 `mode: similarity`、`scale`、`rotation_deg`、`residual_m`、`applied_at`，以及两条 `anchors`（`track` / `map` 各一组经纬度）。
+7. `Ctrl+O` 重新打开该文件，`:track` 应显示 `alignment scale ... rot ... deg residual ... m anchors 2`。
+
+失败排查：点轨迹时报 `align: click a node of the active track` 说明没点中节点（放大后再点）；`track anchors are too close together` 说明两组轨迹点太近，换相距更远的两个点。对齐过程中右键拖拽平移、滚轮缩放始终可用，轨迹和底图相距很远时也能分别取点。
+
+对应实现：[align.hpp](file:///home/wayne/.cache/awtest/ws/autoware/src/local/tools/gps_map_editor/src/core/align.hpp) / [align.cpp](file:///home/wayne/.cache/awtest/ws/autoware/src/local/tools/gps_map_editor/src/core/align.cpp)、[application.cpp `startAlignment` / `handleAlignmentClick` / `applyAlignment`](file:///home/wayne/.cache/awtest/ws/autoware/src/local/tools/gps_map_editor/src/app/application.cpp)、[yaml_io.cpp](file:///home/wayne/.cache/awtest/ws/autoware/src/local/tools/gps_map_editor/src/io/yaml_io.cpp)、[renderer.cpp](file:///home/wayne/.cache/awtest/ws/autoware/src/local/tools/gps_map_editor/src/render/renderer.cpp)。
+
+---
+
 ## 实现与验证步骤对照
 
 | 计划模块 | 验证步骤 | 关键源码 |
@@ -467,15 +645,57 @@ export LD_LIBRARY_PATH="$PWD/.deps/root/usr/lib/x86_64-linux-gnu"
 | CSV 适配 | 步骤 9 | `src/io/csv_io.cpp` |
 | GeoJSON 工程 | 步骤 7 | `src/io/geojson_io.cpp` |
 | YAML 格式（主保存格式） | 步骤 8 | `src/io/yaml_io.cpp` |
+| project / basemap / 轨迹元数据 | 步骤 18 | `src/core/document.hpp`、`src/io/yaml_io.cpp`、`src/app/application.cpp` |
+| 两点对齐（虚构轨迹 → 真实地图） | 步骤 19、1（单测） | `src/core/align.cpp`、`src/app/application.cpp`、`src/io/yaml_io.cpp`、`src/render/renderer.cpp` |
 | 多线路与拼接 | 步骤 16 | `src/core/geometry.cpp`、`src/io/geojson_io.cpp` |
 | 地图动态加载 / 切换 | 步骤 17 | `src/app/application.cpp`、`src/io/document_io.cpp` |
 | 点位属性 | 步骤 15、16 | `src/core/document.hpp`、`src/app/application.cpp` |
 | GUI 快捷键面板 | 步骤 15 | `src/app/application.cpp`、`src/render/renderer.cpp` |
-| POI 加载 / 渲染 / 往返 | 步骤 8（编辑 UI 待实现） | `src/core/document.hpp`、`src/io/yaml_io.cpp`、`src/render/renderer.cpp` |
+| POI 加载 / 渲染 / 往返（含共享/私有 scope） | 步骤 8、18（编辑 UI 待实现） | `src/core/document.hpp`、`src/io/yaml_io.cpp`、`src/render/renderer.cpp` |
 | Lanelet2 适配 | 步骤 10、11 | `src/io/osm_io.cpp` |
 | Autoware 加载 | 步骤 12 | 导出产物 + `map_projector_info.yaml` |
 
 ## 当前已自动验证 / 需人工确认
 
-- 已自动验证（本次实现后实测）：构建、CTest（含多线路 GeoJSON 往返、点位属性往返、线路拼接、多 lanelet OSM 导出、**YAML 往返与 rtk_demos 样例加载/重存**）、GUI 启动、1100 点导入、40 张瓦片下载与缓存、OSM 结构、Lanelet2 复载、Autoware loader 发布、**加载 example_waypoints.yaml / demo_waypoints.yaml 不崩溃且 POI 正常渲染**。
-- 需人工确认（无法脚本化）：拖动/框选/插点的手感、撤销后的视觉一致性、状态栏读数是否与预期逐项吻合、**`Ctrl+O` 切换地图后视图自动居中、`Ctrl+Shift+O` 追加导入线路数变化**。
+- 已自动验证（本次实现后实测）：构建、CTest（含多线路 GeoJSON 往返、点位属性往返、线路拼接、多 lanelet OSM 导出、**YAML 往返与 rtk_demos 样例加载/重存**、**project/basemap/轨迹 status+来源/POI scope 往返**、**两点对齐数学：2 点精确解、3 点残差、退化拒绝、elevation 保留、alignment YAML 往返**）、GUI 启动、1100 点导入、40 张瓦片下载与缓存、OSM 结构、Lanelet2 复载、Autoware loader 发布、**加载 example_waypoints.yaml / demo_waypoints.yaml 与带 basemap 的 project YAML 不崩溃且 POI 正常渲染**、**本地瓦片镜像 z12–19 共 19,977 张 / 95 MB（manifest `status: complete`、`tiles_failed: 0`），`GME_TILE_DIR` 指向镜像且 `GME_TILE_URL` 不可达时默认 zoom 18 仍正常启动**。
+- 需人工确认（无法脚本化）：拖动/框选/插点的手感、撤销后的视觉一致性、状态栏读数是否与预期逐项吻合、**`Ctrl+O` 切换地图后视图自动居中、`Ctrl+Shift+O` 追加导入线路数变化、保存后重开按 basemap 还原视图、`:track` 元数据与文件一致、按 `A` 走完两点/三点对齐的预览效果与 `Enter` 应用后的落点**。
+
+两个文件已经移动到机场离线图的范围内，命令如下（不带 `timeout`）：
+
+```
+cd /home/wayne/.cache/awtest/ws/autoware/src/local/tools/gps_map_editor
+./build-debug/gps_map_editor map/demo_waypoints_debug.yaml
+./build-debug/gps_map_editor map/demo_waypoints.yaml
+
+```
+
+## 具体改动
+
+两个文件的头部现在都是：
+
+```
+basemap:
+  source: "http://172.16.11.101:28080/tiles/{z}/{x}/{y}.png?v=2"
+  center: {latitude: 31.150429513396, longitude: 121.785530000000}
+  zoom: 18
+projection:
+  type: enu
+  origin:
+    latitude: 31.150429513396
+    longitude: 121.785530000000
+
+```
+
+- **原点/底图中心**：机场离线图参考点 `31.15043 / 121.78069`，向东约 480 m 取 `121.78553`。原因是 `rtk_demo_3km` 东西宽 2.33 km，正好放在参考点时最西端有约 46 m 落在镜像边界外（z19 会缺 4 张瓦片）；东移后完全落入覆盖范围。
+- **局部坐标重定心**：所有点与 POI 的 `x/y` 减去各自包围盒中心，轨迹形状不变，整体平移到机场；POI 跟着一起走，`segment_id` 关系不变。
+- **新增 `basemap:` 块**：打开即定位到机场、z18，并记录内网瓦片源。
+
+## 验证
+
+| 检查                               | 结果                                                                     |
+| :------------------------------- | :--------------------------------------------------------------------- |
+| z18 / z19 所需瓦片缺失数                | `demo_waypoints` 0 / 0，`demo_waypoints_debug` 0 / 0                    |
+| 实际启动 `demo_waypoints.yaml`       | `strace` 记录 **273 次**对 `map/basemap/tiles/...` 的 `openat`，全部本地读取，无网络请求 |
+| 实际启动 `demo_waypoints_debug.yaml` | 启动正常，无报错                                                               |
+
+在仓库根目录直接运行即可，不需要设置 `GME_TILE_DIR`（会自动发现 `map/basemap/tiles`）。这两个文件在 `map/` 下且未被 git 跟踪，如需保留原坐标请先备份；需要我恢复原位置的话告诉我。

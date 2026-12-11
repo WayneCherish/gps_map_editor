@@ -1,5 +1,6 @@
 #pragma once
 
+#include "core/align.hpp"
 #include "core/document.hpp"
 #include "core/history.hpp"
 #include "render/camera.hpp"
@@ -35,6 +36,19 @@ class Application {
     Command,
   };
 
+  // Two-point alignment workflow: pick a track node, then the matching map
+  // position, twice. Preview is shown before the transform is baked in.
+  enum class AlignStage {
+    None,
+    PickTrackFirst,
+    PickMapFirst,
+    PickTrackSecond,
+    PickMapSecond,
+    Preview,
+    PickTrackThird,
+    PickMapThird,
+  };
+
   static void onKey(GLFWwindow* window, int key, int scancode, int action, int mods);
   static void onChar(GLFWwindow* window, unsigned int codepoint);
   static void onMouseButton(GLFWwindow* window, int button, int action, int mods);
@@ -58,6 +72,9 @@ class Application {
   void executeCommand(const std::string& command);
   void updateStatus();
   void fitView();
+  void applyProjectView();
+  void prepareProjectForSave(const std::string& path);
+  void markLaneEdited();
   void switchRoute(int delta);
   void toggleAttributeOnSelection(const std::string& key);
   void mergeRoute(int index);
@@ -66,6 +83,7 @@ class Application {
   std::string helpText() const;
   std::string shortcutText() const;
   std::string routeText() const;
+  std::string trackText() const;
 
   render::Vec2 mouseToScreen(double x, double y) const;
   int nodeAt(render::Vec2 screen) const;
@@ -75,6 +93,12 @@ class Application {
   void deleteSelection();
   void insertPointAt(std::size_t segment, render::Vec2 screen);
   void pushLaneChange();
+
+  void startAlignment();
+  void cancelAlignment(bool silent = false);
+  void handleAlignmentClick(render::Vec2 screen);
+  void updateAlignmentPreview();
+  void applyAlignment();
 
   GLFWwindow* window_ = nullptr;
   render::Renderer renderer_;
@@ -114,6 +138,13 @@ class Application {
   std::string inputPrompt_;
   std::string inputBuffer_;
   std::size_t inputCursor_ = 0;
+
+  AlignStage alignStage_ = AlignStage::None;
+  int alignTrackNode_ = -1;
+  GeoPoint alignPendingTrack_;
+  std::vector<AlignAnchor> alignAnchors_;
+  Similarity alignTransform_;
+  std::vector<GeoPoint> alignPreview_;
 };
 
 }  // namespace gme::app

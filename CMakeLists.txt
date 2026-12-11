@@ -24,6 +24,7 @@ find_package(nlohmann_json REQUIRED)
 find_path(STB_INCLUDE_DIR NAMES stb/stb_image.h REQUIRED)
 
 add_library(gme_core
+  src/core/align.cpp
   src/core/geo.cpp
   src/core/geometry.cpp
   src/io/csv_io.cpp
