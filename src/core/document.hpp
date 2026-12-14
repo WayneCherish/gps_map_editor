@@ -88,8 +88,10 @@ struct GuidanceOptions {
 // them.
 enum class PointRole { Middle = 0, Start = 1, End = 2 };
 
-// Derived per-point values recomputed from the geometry after every edit.
-// Never serialised to YAML: only the geometry is stored there.
+// Derived per-point values recomputed from the geometry after every edit. The
+// three speed limits are the exception: `hasSourceLimit` / `hasMaxOverride`
+// carry operator decisions, so they survive a recompute and are written to the
+// YAML guidance block; everything else is re-derived from the geometry.
 struct PointGuidance {
   // Vehicle heading: path tangent, flipped by 180 deg on reverse (parking)
   // lanes. Degrees clockwise from north, [0, 360).
@@ -113,8 +115,16 @@ struct PointGuidance {
   double curvatureSpanM = 0.0;  // shorter of the two neighbour distances
   bool hasCurvatureSpeed = false;
   double curvatureSpeedKph = 0.0;
-  double maxSpeedKph = 0.0;     // track speed limit
-  double speedLimitKph = 0.0;   // min(curvature limit, track limit)
+  // Operator-supplied limit for this point (`:point origin=`); for example a
+  // slow zone the geometry cannot express.
+  bool hasSourceLimit = false;
+  double sourceLimitKph = 0.0;
+  // Cap used at this point: the lane limit unless the point overrides it
+  // (`:point max=`).
+  bool hasMaxOverride = false;
+  double maxSpeedKph = 0.0;
+  // Effective limit = min(origin, curvature, max).
+  double speedLimitKph = 0.0;
 };
 
 // A Lane is one editable track in the project. Several tracks may be loaded at

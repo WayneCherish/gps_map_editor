@@ -784,6 +784,62 @@ void Application::executeCommand(const std::string& command) {
       }
       laneChanged = true;
       message_ = std::to_string(changed) + " point(s) updated";
+    } else if (name == "point") {
+      if (selection_.empty()) throw std::runtime_error("select points first");
+      const std::size_t count = document_.lane().guidance.size();
+      if (tokens.size() < 2) {
+        std::ostringstream current;
+        current.setf(std::ios::fixed);
+        current.precision(2);
+        for (const int index : selection_) {
+          if (index < 0 || static_cast<std::size_t>(index) >= count) continue;
+          const PointGuidance& guidance = document_.lane().guidance[
+              static_cast<std::size_t>(index)];
+          current << '#' << index << " origin ";
+          if (guidance.hasSourceLimit) {
+            current << guidance.sourceLimitKph;
+          } else {
+            current << '-';
+          }
+          current << " kph | max " << guidance.maxSpeedKph << " kph"
+                  << (guidance.hasMaxOverride ? " (point)" : " (track)")
+                  << " | effective " << guidance.speedLimitKph << " kph\n";
+        }
+        message_ = current.str();
+        return;
+      }
+      std::size_t changed = 0;
+      for (std::size_t i = 1; i < tokens.size(); ++i) {
+        const std::string key = lowercase(tokens[i].substr(0, tokens[i].find('=')));
+        const std::string value = valueOf(tokens[i]);
+        if (key != "origin" && key != "max") {
+          throw std::runtime_error("usage: :point origin=<kph|clear> max=<kph|clear>");
+        }
+        const bool clear = lowercase(value) == "clear";
+        double numeric = 0.0;
+        if (!clear && (!parseNumber(value, numeric) || numeric < 0.0)) {
+          throw std::runtime_error(key + " must be a non-negative number or clear");
+        }
+        for (const int index : selection_) {
+          if (index < 0 || static_cast<std::size_t>(index) >= count) continue;
+          PointGuidance& guidance =
+              document_.lane().guidance[static_cast<std::size_t>(index)];
+          if (key == "origin") {
+            guidance.hasSourceLimit = !clear;
+            guidance.sourceLimitKph = clear ? 0.0 : numeric;
+          } else {
+            guidance.hasMaxOverride = !clear;
+            if (clear) {
+              guidance.maxSpeedKph = document_.lane().speedLimitKph;
+            } else {
+              guidance.maxSpeedKph = numeric;
+            }
+          }
+          ++changed;
+        }
+      }
+      laneChanged = true;
+      message_ = std::to_string(changed) + " limit(s) updated";
     } else if (name == "route") {
       if (tokens.size() < 2) {
         throw std::runtime_error("usage: :route <index>|list|name <text>|kind <text>|delete <index>");
@@ -874,7 +930,7 @@ void Application::executeCommand(const std::string& command) {
     recomputeDerived(document_);
     markLaneEdited();
     history_.push(document_.lane());
-    if (name != "attr") clearSelection();
+    if (name != "attr" && name != "point") clearSelection();
     message_ = "command applied: " + command;
     error_.clear();
     return;
@@ -1463,6 +1519,10 @@ void Application::updateStatus() {
         }
         status << " kph | limit " << guidance.speedLimitKph << " / max "
                << guidance.maxSpeedKph << " kph";
+        if (guidance.hasMaxOverride) status << " (point)";
+        if (guidance.hasSourceLimit) {
+          status << " | origin " << guidance.sourceLimitKph << " kph";
+        }
         status.precision(2);
       }
     }
@@ -1514,6 +1574,7 @@ std::string Application::helpText() const {
          ":merge <index> | :stitch | :import <path> | :track\n"
          ":set width=3.5 speed=30 direction=forward | "
          ":set lookahead=10 curve_span=4 lat_acc=1.0 (blank :set shows values) | "
+         ":point origin=<kph|clear> max=<kph|clear> (blank :point shows values) | "
          ":dedup distance=0.05 | :resample spacing=1.0 | :smooth iterations=2 | "
          ":lane <id>";
 }

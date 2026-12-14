@@ -51,7 +51,7 @@ export LD_LIBRARY_PATH="$PWD/.deps/root/usr/lib/x86_64-linux-gnu"
 - 鼠标：见 [2. 鼠标](#2-鼠标)
 - 命令行：见 [3. 命令行](#3-命令行)
 - 可视化配色：见 [4. 可视化配色](#4-可视化配色)
-- CSV 导出列：见 [5. CSV 导出列](#5-csv-导出列)
+- CSV 导出列与 YAML 制导块：见 [5. 制导数据：CSV 列与 YAML 块](#5-制导数据csv-列与-yaml-块)
 
 ---
 
@@ -150,7 +150,19 @@ export LD_LIBRARY_PATH="$PWD/.deps/root/usr/lib/x86_64-linux-gnu"
 :attr list             列出可用属性名
 ```
 
-### 3.2 线路管理
+### 3.2 点限速（作用于选中点）
+
+```text
+:point origin=<kph|clear>   该点的「来源限速」（场地标牌等几何算不出的限速），clear 取消
+:point max=<kph|clear>      该点的上限覆盖线路最大限速，clear 回到线路值
+:point                      不带参数时打印选中点的 origin / max / effective
+```
+
+生效限速 = `min(来源限速, 曲率限速, 上限)`。与 `:attr` 一样：保留选区、把线路标记为
+`edited`、可 `Ctrl+Z` 撤销。两项都写入 YAML 的 `guidance` 块（见 5.4），CSV 只体现结果
+（`max_speed_kph` / `speed_limit_kph`），不单列来源限速。
+
+### 3.3 线路管理
 
 ```text
 :route list            列出线路（当前线路带 *）
@@ -162,7 +174,7 @@ export LD_LIBRARY_PATH="$PWD/.deps/root/usr/lib/x86_64-linux-gnu"
 :stitch                拼接全部线路（等价 Ctrl+M）
 ```
 
-### 3.3 轨迹处理与制导参数
+### 3.4 轨迹处理与制导参数
 
 ```text
 :set width=<米>         线路宽度
@@ -182,9 +194,10 @@ export LD_LIBRARY_PATH="$PWD/.deps/root/usr/lib/x86_64-linux-gnu"
 ```
 
 `lookahead` / `curve_span` / `lat_acc` 只影响派生数据（航向、预瞄、曲率、限速）与会话内视图，
-不写入 YAML，也不会把线路标记为 `edited`；重新打开文件恢复默认值。
+保存时会写进 YAML 的 `guidance_params` 作为记录，但打开文件仍恢复默认值，也不会把线路标记为
+`edited`。
 
-### 3.4 文件与信息
+### 3.5 文件与信息
 
 ```text
 :import <路径>         导入轨迹为新线路（等价 Ctrl+Shift+O）
@@ -214,7 +227,7 @@ export LD_LIBRARY_PATH="$PWD/.deps/root/usr/lib/x86_64-linux-gnu"
 
 ---
 
-## 5. CSV 导出列
+## 5. 制导数据：CSV 列与 YAML 块
 
 `Ctrl+Shift+E` 导出**当前线路**。表头固定顺序如下（`ele` 仅当存在高程时出现）：
 
@@ -246,8 +259,8 @@ ctrl_x,ctrl_y[,ele]
 | `curvature_valid` | `1` = 曲率有效，`0` = 不可计算 |
 | `curvature_span_m` | 实际使用的前后邻点弧长中较小值（正常约 3–5 m） |
 | `curvature_speed_kph` | 曲率限速 `v = sqrt(a_lat * R) * 3.6`；直线或无效时为空 |
-| `max_speed_kph` | 该线路的最大限速（`:set speed=`） |
-| `speed_limit_kph` | 综合限速 = `min(曲率限速, 最大限速)`；曲率无效时等于最大限速 |
+| `max_speed_kph` | 该点上限：线路最大限速（`:set speed=`），或用 `:point max=` 单独覆盖的值 |
+| `speed_limit_kph` | 综合限速 = `min(来源限速, 曲率限速, 上限)`；没有来源限速与曲率限速时等于上限 |
 | `ctrl_x/ctrl_y` | 换算到**整条轨迹控车坐标系**的坐标：原点在起点，+x 为车头朝向，+y 为左侧 |
 
 ### 5.2 计算约定（默认值，可命令行调整）
@@ -267,7 +280,8 @@ ctrl_x,ctrl_y[,ele]
 guidance params: lookahead 6.00 m | curve span 3.00 m | lat acc 0.80 m/s2
 ```
 
-这三项是**会话级设置**，不写入 YAML；修改后所有线路的派生列立即重算，重新打开文件恢复默认值。
+这三项是**会话级设置**：保存时会写进 YAML 顶层的 `guidance_params` 作为记录，但打开文件时
+仍按默认值恢复，不做覆盖；修改后所有线路的派生列立即重算。
 
 ### 5.3 空值与异常约定
 
@@ -279,3 +293,58 @@ guidance params: lookahead 6.00 m | curve span 3.00 m | lat acc 0.80 m/s2
 - 直线段 `curvature_1pm` 约为 0，`curvature_speed_kph` 为空（不构成限速约束）。
 - `curvature_span_m` 明显小于 3 m 时说明点距过密或轨迹过短，曲率仅供参考。
 - 倒车点的 `heading_deg` 已翻转，`ctrl_x` 仍是「车头方向为正」，无需在下游再次翻转。
+
+### 5.4 YAML 制导块（随地图保存）
+
+`Ctrl+S` 保存 `.yaml` 时，除了几何还会写入顶层 `guidance_params` 与每段的 `guidance` 块：
+**每列一个数组，长度等于该段 `points` 的点数**。
+
+```yaml
+guidance_params: {lookahead_m: 10, curve_span_m: 4, lat_acc: 1}
+segments:
+  - id: main_lane
+    points:
+      - {x: 0.0, y: 0.0}
+      - {x: 0.0, y: 2.0}
+    guidance:
+      azimuth_deg: [0.000, 0.000]
+      heading_deg: [0.000, 0.000]
+      curvature_1pm: [null, 0.000000]
+      curvature_valid: [0, 1]
+      curvature_span_m: [null, 4.00]
+      spd_lim_curv: [null, null]
+      spd_lim_origin: [null, 8.50]
+      spd_lim_max: [30.00, 30.00]
+      spd_lim_effective: [30.00, 8.50]
+      lookahead_distance_m: [2.00, null]
+```
+
+读取规则（`src/io/yaml_io.cpp`）：
+
+- 只有 `spd_lim_origin`（`:point origin=`）与 `spd_lim_max`（`:point max=`）是**输入**，
+  打开文件后保留；其余列是快照，读入时按当前几何与制导参数重算并覆盖。
+- `spd_lim_origin` 为 `null` 表示该点没有来源限速。
+- `spd_lim_max` 与段级 `speed_limit_mps` 相等视为「继承线路值」，不等时才是该点覆盖，
+  因此 `:set speed=` 仍能改到所有未单独覆盖的点。
+- 任一阵列长度与 `points` 不一致时，**整块忽略**（按几何重新推导），不报错、不影响打开。
+- `guidance_params` 仅作记录，打开文件不改变会话默认值（默认 10 m / 4 m / 1.0 m/s²）。
+
+CSV 与 YAML 列对应关系（CSV 沿用旧列名，数值等价）：
+
+| YAML | CSV | 说明 |
+| --- | --- | --- |
+| `azimuth_deg` | `azimuth_deg` | 相同 |
+| `heading_deg` | `heading_deg` | 相同（倒车已翻转） |
+| `curvature_1pm` | `curvature_1pm` | 相同 |
+| `curvature_valid` | `curvature_valid` | 相同 |
+| `curvature_span_m` | `curvature_span_m` | 相同 |
+| `spd_lim_curv` | `curvature_speed_kph` | 同一数值 |
+| `spd_lim_max` | `max_speed_kph` | 同一数值 |
+| `spd_lim_effective` | `speed_limit_kph` | 同一数值 |
+| `spd_lim_origin` | 无 | CSV 不单列，结果已体现在 `speed_limit_kph` |
+| `lookahead_distance_m` | `lookahead_distance_m` | 相同 |
+
+把 `map/` 下已有的旧地图升级为带制导列的格式：用编辑器打开后 `Ctrl+S` 覆盖保存即可，
+`guidance_params` 与每段的 `guidance` 块会自动补全，不需要手工编辑；保存后文件会明显变大
+（制导列按点展开，示例地图约 75 KB → 250 KB）。
+

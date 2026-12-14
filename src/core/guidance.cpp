@@ -106,6 +106,10 @@ std::size_t findNeighbour(const std::vector<double>& cumulative, std::size_t ind
 void computeGuidance(const Lane& lane, std::vector<PointGuidance>& out,
                      const GuidanceOptions& options) {
   const std::vector<GeoPoint>& points = lane.centerline;
+  // Speed limits edited by the operator are inputs, not derived values: keep
+  // them when the guidance of an unchanged track is recomputed.
+  const std::vector<PointGuidance> previous =
+      out.size() == points.size() ? out : std::vector<PointGuidance>{};
   out.assign(points.size(), PointGuidance{});
   if (points.empty()) return;
 
@@ -165,7 +169,15 @@ void computeGuidance(const Lane& lane, std::vector<PointGuidance>& out,
       }
     }
 
-    guidance.maxSpeedKph = lane.speedLimitKph;
+    // Operator-supplied speed limits survive the recompute; the cap falls back
+    // to the lane limit when the point has no override.
+    if (!previous.empty()) {
+      guidance.hasSourceLimit = previous[i].hasSourceLimit;
+      guidance.sourceLimitKph = previous[i].sourceLimitKph;
+      guidance.hasMaxOverride = previous[i].hasMaxOverride;
+      guidance.maxSpeedKph = previous[i].maxSpeedKph;
+    }
+    if (!guidance.hasMaxOverride) guidance.maxSpeedKph = lane.speedLimitKph;
 
     // 3-point curvature.
     if (points.size() >= 3 && i > 0 && i + 1 < points.size()) {
@@ -210,10 +222,15 @@ void computeGuidance(const Lane& lane, std::vector<PointGuidance>& out,
       }
     }
 
-    guidance.speedLimitKph =
-        guidance.hasCurvatureSpeed
-            ? std::min(guidance.maxSpeedKph, guidance.curvatureSpeedKph)
-            : guidance.maxSpeedKph;
+    // Effective limit: the tightest of the operator limit, the curvature limit
+    // and the point cap. The cap always exists, so the result is never empty.
+    guidance.speedLimitKph = guidance.maxSpeedKph;
+    if (guidance.hasCurvatureSpeed) {
+      guidance.speedLimitKph = std::min(guidance.speedLimitKph, guidance.curvatureSpeedKph);
+    }
+    if (guidance.hasSourceLimit) {
+      guidance.speedLimitKph = std::min(guidance.speedLimitKph, guidance.sourceLimitKph);
+    }
   }
 }
 

@@ -416,6 +416,66 @@ std::string formatZoom(double value) {
   return text;
 }
 
+// One guidance column: a flow sequence with a fixed number of decimals so the
+// block stays aligned. `null` marks "no value for this point".
+bool readNumericColumn(const YNode* node, std::vector<std::optional<double>>& out) {
+  out.clear();
+  if (node == nullptr || node->type != YNode::Seq) return false;
+  out.reserve(node->seq.size());
+  for (const YNode& item : node->seq) {
+    if (item.type != YNode::Scalar) return false;
+    const std::string text = io_detail::trim(item.scalar);
+    if (text.empty() || io_detail::lowercase(text) == "null" || text == "~") {
+      out.emplace_back();
+      continue;
+    }
+    try {
+      std::size_t consumed = 0;
+      const double value = std::stod(text, &consumed);
+      if (consumed != text.size() || !std::isfinite(value)) return false;
+      out.emplace_back(value);
+    } catch (const std::exception&) {
+      return false;
+    }
+  }
+  return true;
+}
+
+// Restores the two operator-supplied limits from a segment's `guidance:` block.
+// Every other column is a snapshot of derived data and gets recomputed from the
+// geometry on load, so it is intentionally ignored here. A block whose column
+// lengths do not match the point count is dropped as a whole, which keeps a
+// hand-edited file openable instead of failing the load.
+void readGuidanceBlock(const YNode& segment, Lane& lane) {
+  const YNode* guidance = findKey(segment, "guidance");
+  if (guidance == nullptr || guidance->type != YNode::Map) return;
+  std::vector<std::optional<double>> origin;
+  std::vector<std::optional<double>> cap;
+  const bool hasOrigin = readNumericColumn(findKey(*guidance, "spd_lim_origin"), origin);
+  const bool hasCap = readNumericColumn(findKey(*guidance, "spd_lim_max"), cap);
+  if (!hasOrigin && !hasCap) return;
+  const std::size_t count = lane.centerline.size();
+  if ((hasOrigin && origin.size() != count) || (hasCap && cap.size() != count)) return;
+
+  // Seed the guidance so recomputeDerived() keeps the restored limits while it
+  // re-derives everything else.
+  lane.guidance.assign(count, PointGuidance{});
+  for (std::size_t i = 0; i < count; ++i) {
+    PointGuidance& point = lane.guidance[i];
+    if (hasOrigin && origin[i] && *origin[i] >= 0.0) {
+      point.hasSourceLimit = true;
+      point.sourceLimitKph = *origin[i];
+    }
+    // A cap equal to the segment limit is just the inherited value; treating it
+    // as an override would freeze the point when `:set speed=` changes.
+    if (hasCap && cap[i] && *cap[i] >= 0.0 &&
+        std::abs(*cap[i] - lane.speedLimitKph) > 1e-6) {
+      point.hasMaxOverride = true;
+      point.maxSpeedKph = *cap[i];
+    }
+  }
+}
+
 }  // namespace
 
 Document readYaml(const std::filesystem::path& path) {
@@ -542,6 +602,7 @@ Document readYaml(const std::filesystem::path& path) {
             }
           }
         }
+        readGuidanceBlock(segment, lane);
         document.routes.push_back(std::move(lane));
       }
     }
@@ -681,6 +742,12 @@ std::string yamlQuoted(const std::string& value) {
   return out;
 }
 
+std::string fixedNumber(double value, int precision) {
+  std::ostringstream text;
+  text << std::fixed << std::setprecision(precision) << value;
+  return text.str();
+}
+
 std::string documentName(const Document& document) {
   if (!document.name.empty()) return document.name;
   if (!document.routes.empty() && !document.routes.front().name.empty()) {
@@ -740,6 +807,11 @@ void writeYaml(const Document& document, const std::filesystem::path& path) {
   out << "    latitude: " << output.origin.latitudeDeg << '\n';
   out << "    longitude: " << output.origin.longitudeDeg << '\n';
   out << "    altitude: " << output.origin.elevation << '\n';
+
+  // Recorded for auditing only: opening the file keeps the session defaults.
+  out << "guidance_params: {lookahead_m: " << output.guidanceOptions.lookaheadM
+      << ", curve_span_m: " << output.guidanceOptions.curvatureHalfSpanM
+      << ", lat_acc: " << output.guidanceOptions.maxLateralAccelerationMps2 << "}\n";
 
   out << "pois:\n";
   if (output.pois.empty()) {
@@ -814,6 +886,60 @@ void writeYaml(const Document& document, const std::filesystem::path& path) {
     if (lane.centerline.empty()) {
       out << "      []\n";
     }
+    // One array per guidance column, all the same length as `points`. The
+    // operator limits are inputs (restored on load); the derived columns are
+    // snapshots that readYaml() recomputes from the geometry.
+    const std::size_t count = lane.centerline.size();
+    if (count == 0 || lane.guidance.size() != count) continue;
+    out << "    guidance:\n";
+    const auto column = [&out, count](const char* key, auto&& cell) {
+      out << "      " << key << ": [";
+      for (std::size_t i = 0; i < count; ++i) {
+        if (i != 0) out << ", ";
+        out << cell(i);
+      }
+      out << "]\n";
+    };
+    column("azimuth_deg", [&lane](std::size_t i) {
+      return fixedNumber(lane.centerline[i].azimuthDeg, 3);
+    });
+    column("heading_deg", [&lane](std::size_t i) {
+      return fixedNumber(lane.guidance[i].headingDeg, 3);
+    });
+    column("curvature_1pm", [&lane](std::size_t i) {
+      const PointGuidance& guidance = lane.guidance[i];
+      return guidance.curvatureValid ? fixedNumber(guidance.curvature1pm, 6)
+                                     : std::string("null");
+    });
+    column("curvature_valid", [&lane](std::size_t i) {
+      return lane.guidance[i].curvatureValid ? std::string("1") : std::string("0");
+    });
+    column("curvature_span_m", [&lane](std::size_t i) {
+      const PointGuidance& guidance = lane.guidance[i];
+      return guidance.curvatureValid ? fixedNumber(guidance.curvatureSpanM, 2)
+                                     : std::string("null");
+    });
+    column("spd_lim_curv", [&lane](std::size_t i) {
+      const PointGuidance& guidance = lane.guidance[i];
+      return guidance.hasCurvatureSpeed ? fixedNumber(guidance.curvatureSpeedKph, 2)
+                                        : std::string("null");
+    });
+    column("spd_lim_origin", [&lane](std::size_t i) {
+      const PointGuidance& guidance = lane.guidance[i];
+      return guidance.hasSourceLimit ? fixedNumber(guidance.sourceLimitKph, 2)
+                                     : std::string("null");
+    });
+    column("spd_lim_max", [&lane](std::size_t i) {
+      return fixedNumber(lane.guidance[i].maxSpeedKph, 2);
+    });
+    column("spd_lim_effective", [&lane](std::size_t i) {
+      return fixedNumber(lane.guidance[i].speedLimitKph, 2);
+    });
+    column("lookahead_distance_m", [&lane](std::size_t i) {
+      const PointGuidance& guidance = lane.guidance[i];
+      return guidance.hasLookahead ? fixedNumber(guidance.lookaheadDistanceM, 2)
+                                   : std::string("null");
+    });
   }
 
   io_detail::writeTextAtomic(path, out.str());

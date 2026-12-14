@@ -417,6 +417,11 @@ export LD_LIBRARY_PATH="$PWD/.deps/root/usr/lib/x86_64-linux-gnu"
 :attr clear            清除选中点全部属性
 :attr list             列出可用属性名
 
+# 点限速（作用于选中点，写入 YAML 的 guidance 块）
+:point origin=<kph|clear>   该点来源限速（场地标牌等）
+:point max=<kph|clear>      该点上限覆盖线路最大限速
+:point                      不带参数时打印选中点的 origin / max / effective
+
 # 当前线路
 :route list            列出线路
 :route <序号>          切换当前线路
@@ -526,7 +531,21 @@ segments:
     frame: local
     points:
       - {x: 0.0, y: 0.0}     # 支持 flow 与 block 两种点写法
+    guidance:                # 制导列，每列一个数组，长度必须等于 points 数（可选）
+      azimuth_deg: [0.000, 0.000]
+      heading_deg: [0.000, 0.000]
+      curvature_1pm: [null, 0.000000]
+      curvature_valid: [0, 1]
+      curvature_span_m: [null, 4.00]
+      spd_lim_curv: [null, null]
+      spd_lim_origin: [null, 8.50]    # 输入：该点来源限速（:point origin=）
+      spd_lim_max: [30.00, 30.00]     # 输入：该点上限，等于段级限速表示继承
+      spd_lim_effective: [30.00, 8.50]
+      lookahead_distance_m: [2.00, null]
 ```
+
+顶层还会写一行 `guidance_params: {lookahead_m: 10, curve_span_m: 4, lat_acc: 1}`
+（会话内的制导参数，仅作记录，打开文件不改变默认值）。
 
 字段约定 / 注意事项：
 
@@ -534,6 +553,9 @@ segments:
 - `project` / `basemap` / `kind` / `status` / `source` / `scope` 都是**可选增量字段**：旧 rtk_demos 文件缺少它们时分别落到 `status=raw`、`scope=project`、`kind=work`、无 project/basemap，读写往返不报错。
 - `direction` 的取值是 `forward` / `reverse`（**不是** `backward`）；`reverse` 与编辑器的 `LaneDirection::Backward` 互转。
 - 限速字段是 `speed_limit_mps`（米/秒），与 `Lane::speedLimitKph` 按 3.6 换算。
+- `guidance` 块里只有 `spd_lim_origin`（`:point origin=`）与 `spd_lim_max`（`:point max=`）是输入，
+  打开时保留；其余列读入时按几何重算覆盖。任一阵列长度与 `points` 不一致则整块忽略。
+  `spd_lim_max` 等于段级限速时按「继承」处理，保证 `:set speed=` 仍对未覆盖的点生效。
 - POI 独立于线路点存在，通过 `segment_id` 关联；`frame: geo` 的 POI 用经纬度，`frame: local` 的用 x/y。`scope: project` 的 POI 对该 project 内所有轨迹可见，`scope: track` 的只属于 `track_id` 指向的那条轨迹。
 - 解析器为该 schema 子集的最小实现，支持 block / flow 点、`#` 注释、引号标量、以及“序列项与父键同级”的写法。实现见 [yaml_io.cpp](file:///home/wayne/.cache/awtest/ws/autoware/src/local/tools/gps_map_editor/src/io/yaml_io.cpp)。
 - GeoJSON 仍可通过 `Ctrl+Shift+S` 指定 `.geojson` 扩展名保存/打开，CSV / OSM 导出链路不变。
@@ -689,8 +711,8 @@ segments:
 ### 5.11 制导数据：航向、预瞄、曲率与限速
 
 `src/core/guidance.{hpp,cpp}` 在 `recomputeDerived()` 中为每条线路的每个点计算
-`PointGuidance`，结果缓存在 `Lane::guidance`（与 `centerline` 等长，**不写入 YAML**），
-供渲染叠加层与 CSV 导出共用，避免两边各算一套。
+`PointGuidance`，结果缓存在 `Lane::guidance`（与 `centerline` 等长），供渲染叠加层、
+CSV 导出与 YAML 的 `guidance` 块共用，避免各处各算一套。
 
 | 值 | 计算 |
 | --- | --- |
@@ -699,17 +721,28 @@ segments:
 | `lookahead` | 沿弧长向前 10 m 的插值点（末端截断）及其方位角 |
 | `curvature1pm` | 取前后各约 3–5 m（目标 4 m）的邻点，三点 Menger 曲率，左转为正 |
 | `curvatureSpeedKph` | `sqrt(a_lat * R) * 3.6`，`a_lat = 1.0 m/s²`；半径 > 100 km 视为直线 |
-| `speedLimitKph` | `min(曲率限速, 线路最大限速)` |
+| `hasSourceLimit` / `sourceLimitKph` | `:point origin=`，该点的来源限速（几何算不出的限速） |
+| `hasMaxOverride` / `maxSpeedKph` | 点上限：默认取线路限速，`:point max=` 可单独覆盖 |
+| `speedLimitKph` | `min(来源限速, 曲率限速, 上限)` |
+
+`spd_lim_origin` / `spd_lim_max` 是**输入**而不是纯派生值：`computeGuidance()` 重算前会先
+把旧的这两项（以及上限覆盖标记）拷贝出来再回填，所以任何编辑、`:set speed=`、undo 都不会
+把它们冲掉；其余列照常由几何重算。保存时整套列写进 YAML 的 `guidance` 块（见 5.6），
+读入时只恢复这两项。
 
 首尾点以及离端点不足「0.75 倍曲率跨度」的点 `curvatureValid = false`；短于两倍该跨度的
 泊车短段放宽为「可取到的最远邻点」。预瞄距离、曲率跨度和横向加速度可用
 `:set lookahead=<米>` / `:set curve_span=<米>` / `:set lat_acc=<米/秒²>` 在会话内调整
-（`GuidanceOptions` 挂在 `Document` 上，默认 10 m / 4 m / 1.0 m/s²，不写入 YAML；
-不带参数的 `:set` 打印当前值）。所有约定与 CSV 列定义见
-[SHORTCUTS.md](SHORTCUTS.md#5-csv-导出列)。
+（`GuidanceOptions` 挂在 `Document` 上，默认 10 m / 4 m / 1.0 m/s²，保存时写进 YAML 的
+`guidance_params` 仅作记录，打开文件仍恢复默认值；不带参数的 `:set` 打印当前值）。
+所有约定、CSV 列定义与 YAML 制导块说明见
+[SHORTCUTS.md](SHORTCUTS.md#5-制导数据csv-列与-yaml-块)。
 
 控制坐标系由 `makeControlFrame()` / `toControlFrame()` 提供：原点在起点、+x 为车头朝向、
 +y 为左侧；倒车线路的 heading 已翻转，因此 +x 始终是车辆实际前进方向。
+
+点级限速用 `:point origin=<kph|clear>` / `:point max=<kph|clear>` 设置（作用于选中点，
+保留选区、标记 `edited`、可 undo）；状态栏选中点信息里会显示 `origin` 与 `(point)` 覆盖标记。
 
 可视化：`G` 开航向箭头 + 10 m 预瞄连线，`K` 开按综合限速着色的速度剖面；倒车轨迹
 （`direction=backward`）无需叠加层，始终以品红色显示。

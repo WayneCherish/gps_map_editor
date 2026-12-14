@@ -17,6 +17,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <iterator>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -931,6 +932,118 @@ void testGuidanceOptions() {
   std::filesystem::remove_all(directory, error);
 }
 
+void testGuidanceSpeedLimits() {
+  const gme::LocalOrigin origin{31.15, 121.78, 0.0, true};
+  std::vector<std::pair<double, double>> enu;
+  for (int i = 0; i <= 100; ++i) enu.emplace_back(0.0, i * 0.2);
+  gme::Lane lane = laneFromEnu(enu, origin);
+  lane.speedLimitKph = 30.0;
+  gme::Document document = documentFromLane(lane, origin);
+
+  // Operator limits are inputs: they must survive every recompute.
+  gme::Lane& route = document.routes.front();
+  route.guidance[10].hasSourceLimit = true;
+  route.guidance[10].sourceLimitKph = 8.0;
+  route.guidance[20].hasMaxOverride = true;
+  route.guidance[20].maxSpeedKph = 12.0;
+  gme::recomputeDerived(document);
+
+  const gme::PointGuidance& originPoint = document.routes.front().guidance[10];
+  check(originPoint.hasSourceLimit, "origin limit survives a recompute");
+  checkNear(originPoint.sourceLimitKph, 8.0, 1e-9, "origin limit keeps its value");
+  checkNear(originPoint.speedLimitKph, 8.0, 1e-9,
+            "effective limit uses the origin limit");
+  checkNear(originPoint.maxSpeedKph, 30.0, 1e-9,
+            "origin limit does not change the point cap");
+
+  const gme::PointGuidance& capPoint = document.routes.front().guidance[20];
+  check(capPoint.hasMaxOverride, "point cap survives a recompute");
+  checkNear(capPoint.maxSpeedKph, 12.0, 1e-9, "point cap keeps its value");
+  checkNear(capPoint.speedLimitKph, 12.0, 1e-9,
+            "effective limit uses the point cap");
+
+  // Raising the track limit moves every point that has no cap of its own.
+  document.routes.front().speedLimitKph = 45.0;
+  gme::recomputeDerived(document);
+  checkNear(document.routes.front().guidance[50].maxSpeedKph, 45.0, 1e-9,
+            "track limit change reaches inherited points");
+  checkNear(document.routes.front().guidance[20].maxSpeedKph, 12.0, 1e-9,
+            "point cap still wins after a track limit change");
+
+  const std::filesystem::path directory = temporaryDirectory();
+  const auto path = directory / "limits.yaml";
+  gme::writeYaml(document, path);
+  const gme::Document loaded = gme::readYaml(path);
+  check(loaded.routes.size() == 1, "limits YAML keeps the segment");
+  if (loaded.routes.size() == 1) {
+    const gme::Lane& reloaded = loaded.routes.front();
+    check(reloaded.centerline.size() == 101, "limits YAML keeps every point");
+    check(reloaded.guidance.size() == reloaded.centerline.size(),
+          "limits YAML rebuilds one guidance per point");
+    check(reloaded.guidance[10].hasSourceLimit, "YAML keeps the origin limit");
+    checkNear(reloaded.guidance[10].sourceLimitKph, 8.0, 1e-6,
+              "YAML origin limit value");
+    checkNear(reloaded.guidance[10].speedLimitKph, 8.0, 1e-6,
+              "YAML effective limit uses the origin limit");
+    check(reloaded.guidance[20].hasMaxOverride, "YAML keeps the point cap");
+    checkNear(reloaded.guidance[20].maxSpeedKph, 12.0, 1e-6, "YAML point cap value");
+    check(!reloaded.guidance[30].hasMaxOverride,
+          "YAML inherited points carry no point cap");
+    checkNear(reloaded.guidance[30].maxSpeedKph, reloaded.speedLimitKph, 1e-9,
+              "YAML inherited points follow the segment limit");
+  }
+
+  std::string text;
+  {
+    std::ifstream input(path);
+    text.assign(std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>());
+  }
+  for (const char* column : {"guidance_params", "azimuth_deg", "heading_deg",
+                             "curvature_1pm", "curvature_valid", "curvature_span_m",
+                             "spd_lim_curv", "spd_lim_origin", "spd_lim_max",
+                             "spd_lim_effective", "lookahead_distance_m"}) {
+    check(text.find(column) != std::string::npos,
+          std::string("YAML writes the ") + column + " column");
+  }
+
+  // A hand-edited block whose arrays do not match the point count is ignored
+  // instead of failing the load.
+  const auto brokenPath = directory / "guidance_mismatch.yaml";
+  {
+    std::ofstream output(brokenPath);
+    output << "format_version: \"1.0\"\n"
+              "name: mismatch\n"
+              "projection:\n"
+              "  type: enu\n"
+              "  origin:\n"
+              "    latitude: 31.15\n"
+              "    longitude: 121.78\n"
+              "    altitude: 0\n"
+              "segments:\n"
+              "  - id: short\n"
+              "    speed_limit_mps: 8.333333333\n"
+              "    frame: local\n"
+              "    points:\n"
+              "      - {x: 0.0, y: 0.0}\n"
+              "      - {x: 0.0, y: 1.0}\n"
+              "    guidance:\n"
+              "      spd_lim_origin: [5.0, 5.0, 5.0]\n"
+              "      spd_lim_max: [10.0, 10.0]\n";
+  }
+  const gme::Document broken = gme::readYaml(brokenPath);
+  check(broken.routes.size() == 1 && broken.routes.front().centerline.size() == 2,
+        "mismatched guidance block still loads the points");
+  if (broken.routes.size() == 1 && broken.routes.front().guidance.size() == 2) {
+    check(!broken.routes.front().guidance[0].hasSourceLimit,
+          "mismatched guidance block drops the origin limits");
+    check(!broken.routes.front().guidance[0].hasMaxOverride,
+          "mismatched guidance block drops the point caps");
+  }
+
+  std::error_code error;
+  std::filesystem::remove_all(directory, error);
+}
+
 }  // namespace
 
 int main() {
@@ -950,6 +1063,7 @@ int main() {
   testGuidanceReverseAndControlFrame();
   testGuidanceCsvColumns();
   testGuidanceOptions();
+  testGuidanceSpeedLimits();
   testUploadedSample();
   testYamlRoundTrip();
   testYamlProjectMetadata();
