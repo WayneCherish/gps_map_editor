@@ -73,6 +73,15 @@ struct LaneAlignment {
   std::vector<AlignAnchor> anchors;
 };
 
+// Tuning for the derived per-point guidance values. Lives on the document so a
+// single `:set` applies to every track and to the CSV export; it is not saved
+// to YAML (opening a file restores the defaults below).
+struct GuidanceOptions {
+  double lookaheadM = 10.0;                 // preview point distance
+  double curvatureHalfSpanM = 4.0;          // preferred arc distance to each neighbour
+  double maxLateralAccelerationMps2 = 1.0;  // used for the curvature speed limit
+};
+
 // Role of a track node in the exported data. The first / last node cannot be
 // used the same way as intermediate nodes (no curvature fit, no lookahead at
 // the end), so they carry an explicit marker to keep consumers from misusing
@@ -166,6 +175,9 @@ struct Document {
   ProjectInfo project;
   BasemapInfo basemap;
   LocalOrigin origin;
+  // Guidance tuning shared by every track; adjustable with `:set lookahead=`
+  // and `:set curve_span=`.
+  GuidanceOptions guidanceOptions;
   std::vector<Lane> routes;
   std::vector<Poi> pois;
   int activeRoute = 0;

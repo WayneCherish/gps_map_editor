@@ -126,7 +126,7 @@ void recomputeDerived(Document& document) {
   const EnuConverter converter(document.origin);
   for (Lane& route : document.routes) {
     recomputePoints(route.centerline, converter);
-    computeGuidance(route, route.guidance);
+    computeGuidance(route, route.guidance, document.guidanceOptions);
   }
 }
 

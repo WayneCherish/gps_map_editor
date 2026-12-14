@@ -873,6 +873,54 @@ void testGuidanceCsvColumns() {
   std::filesystem::remove_all(directory, error);
 }
 
+void testGuidanceOptions() {
+  const gme::LocalOrigin origin{31.15, 121.78, 0.0, true};
+  std::vector<std::pair<double, double>> enu;
+  for (int i = 0; i <= 100; ++i) enu.emplace_back(0.0, i * 0.2);
+  gme::Lane lane = laneFromEnu(enu, origin);
+  lane.speedLimitKph = 30.0;
+  gme::Document document = documentFromLane(lane, origin);
+
+  checkNear(document.routes.front().guidance.front().lookaheadDistanceM, 10.0, 1e-6,
+            "default lookahead is 10 m");
+  checkNear(document.routes.front().guidance[50].curvatureSpanM, 4.0, 0.25,
+            "default curve span is 4 m");
+
+  document.guidanceOptions.lookaheadM = 5.0;
+  document.guidanceOptions.curvatureHalfSpanM = 8.0;
+  gme::recomputeDerived(document);
+  const gme::Lane& tuned = document.routes.front();
+  checkNear(tuned.guidance.front().lookaheadDistanceM, 5.0, 1e-6,
+            "lookahead option reaches the guidance");
+  checkNear(tuned.guidance[50].curvatureSpanM, 8.0, 0.25,
+            "curve span option reaches the guidance");
+  check(tuned.guidance[50].curvatureValid, "tuned span still produces a fit");
+
+  const std::filesystem::path directory = temporaryDirectory();
+  const auto path = directory / "tuned.csv";
+  gme::writeCsv(document, path);
+  std::string header;
+  std::string firstRow;
+  {
+    std::ifstream input(path);
+    std::getline(input, header);
+    std::getline(input, firstRow);
+  }
+  const auto headerFields = splitFields(header);
+  const auto rowFields = splitFields(firstRow);
+  int lookaheadColumn = -1;
+  for (std::size_t i = 0; i < headerFields.size(); ++i) {
+    if (headerFields[i] == "lookahead_distance_m") lookaheadColumn = static_cast<int>(i);
+  }
+  check(lookaheadColumn >= 0 &&
+            static_cast<std::size_t>(lookaheadColumn) < rowFields.size() &&
+            rowFields[static_cast<std::size_t>(lookaheadColumn)] == "5.000",
+        "CSV export uses the tuned lookahead");
+
+  std::error_code error;
+  std::filesystem::remove_all(directory, error);
+}
+
 }  // namespace
 
 int main() {
@@ -891,6 +939,7 @@ int main() {
   testGuidanceCurvatureArc();
   testGuidanceReverseAndControlFrame();
   testGuidanceCsvColumns();
+  testGuidanceOptions();
   testUploadedSample();
   testYamlRoundTrip();
   testYamlProjectMetadata();

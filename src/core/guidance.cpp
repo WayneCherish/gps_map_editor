@@ -70,9 +70,10 @@ GeoPoint pointAtDistance(const std::vector<GeoPoint>& points,
 std::size_t findNeighbour(const std::vector<double>& cumulative, std::size_t index,
                           bool forwardDirection, const GuidanceOptions& options,
                           bool relaxed, double& span) {
-  const double target = options.curvatureHalfSpanM;
-  const double minimum = options.curvatureMinSpanM;
-  const double maximum = options.curvatureMaxSpanM;
+  const double target = std::max(1e-3, options.curvatureHalfSpanM);
+  // Accept neighbours within +-25% of the requested span (4 m -> 3..5 m).
+  const double minimum = target * 0.75;
+  const double maximum = target * 1.25;
   const double base = cumulative[index];
 
   std::size_t best = kNoIndex;
@@ -111,7 +112,9 @@ void computeGuidance(const Lane& lane, std::vector<PointGuidance>& out,
   const bool reverse = lane.direction == LaneDirection::Backward;
   const std::vector<double> cumulative = cumulativeLengths(points);
   const double totalLength = cumulative.back();
-  const bool relaxed = totalLength < 2.0 * options.curvatureMinSpanM;
+  // Tracks shorter than two minimum spans cannot satisfy the normal window.
+  const double minimumSpan = std::max(1e-3, options.curvatureHalfSpanM) * 0.75;
+  const bool relaxed = totalLength < 2.0 * minimumSpan;
   const double lookahead = std::max(0.0, options.lookaheadM);
 
   for (std::size_t i = 0; i < points.size(); ++i) {

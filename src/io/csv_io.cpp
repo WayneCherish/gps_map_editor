@@ -161,7 +161,9 @@ void writeCsv(const Document& document, const std::filesystem::path& path) {
                   [](const GeoPoint& point) { return point.elevation.has_value(); });
   const auto number = [](double value) { return value == 0.0 ? 0.0 : value; };
   std::vector<PointGuidance> guidance = lane.guidance;
-  if (guidance.size() != points.size()) computeGuidance(lane, guidance);
+  if (guidance.size() != points.size()) {
+    computeGuidance(lane, guidance, outputDocument.guidanceOptions);
+  }
   const ControlFrame frame = makeControlFrame(lane);
 
   std::ostringstream output;

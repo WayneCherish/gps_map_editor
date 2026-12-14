@@ -598,7 +598,11 @@ void Application::executeCommand(const std::string& command) {
   if (tokens.empty()) return;
   const std::string name = lowercase(tokens[0]);
   const Lane before = document_.lane();
+  const GuidanceOptions optionsBefore = document_.guidanceOptions;
   bool laneChanged = false;
+  // Guidance tuning only affects derived values: recompute, but do not mark the
+  // track as edited or push an undo entry.
+  bool recomputeOnly = false;
 
   const auto valueOf = [](const std::string& token) -> std::string {
     const std::size_t equals = token.find('=');
@@ -624,6 +628,17 @@ void Application::executeCommand(const std::string& command) {
 
   try {
     if (name == "set") {
+      if (tokens.size() < 2) {
+        std::ostringstream current;
+        current.setf(std::ios::fixed);
+        current.precision(2);
+        current << "guidance params: lookahead " << document_.guidanceOptions.lookaheadM
+                << " m | curve span " << document_.guidanceOptions.curvatureHalfSpanM
+                << " m | lat acc "
+                << document_.guidanceOptions.maxLateralAccelerationMps2 << " m/s2";
+        message_ = current.str();
+        return;
+      }
       for (std::size_t i = 1; i < tokens.size(); ++i) {
         const std::string key = lowercase(tokens[i].substr(0, tokens[i].find('=')));
         const std::string value = valueOf(tokens[i]);
@@ -652,6 +667,18 @@ void Application::executeCommand(const std::string& command) {
             throw std::runtime_error("direction must be forward, backward or bidirectional");
           }
           laneChanged = true;
+        } else if (key == "lookahead") {
+          if (!parseNumber(value, numeric) || numeric <= 0.0 || numeric > 200.0) {
+            throw std::runtime_error("lookahead must be in (0, 200] metres");
+          }
+          document_.guidanceOptions.lookaheadM = numeric;
+          recomputeOnly = true;
+        } else if (key == "curve_span" || key == "curve_span_m" || key == "curv_span") {
+          if (!parseNumber(value, numeric) || numeric < 0.2 || numeric > 50.0) {
+            throw std::runtime_error("curve span must be in [0.2, 50] metres");
+          }
+          document_.guidanceOptions.curvatureHalfSpanM = numeric;
+          recomputeOnly = true;
         } else {
           throw std::runtime_error("unknown set key: " + key);
         }
@@ -831,16 +858,33 @@ void Application::executeCommand(const std::string& command) {
     }
   } catch (const std::exception& exception) {
     document_.lane() = before;
+    document_.guidanceOptions = optionsBefore;
     error_ = exception.what();
     return;
   }
 
+  // Track data changed: this also refreshes the guidance with any new options.
   if (laneChanged) {
     recomputeDerived(document_);
     markLaneEdited();
     history_.push(document_.lane());
     if (name != "attr") clearSelection();
     message_ = "command applied: " + command;
+    error_.clear();
+    return;
+  }
+
+  // Only the guidance tuning changed: refresh derived values but leave the
+  // track status, undo history and selection untouched.
+  if (recomputeOnly) {
+    recomputeDerived(document_);
+    std::ostringstream applied;
+    applied.setf(std::ios::fixed);
+    applied.precision(2);
+    applied << "guidance params: lookahead " << document_.guidanceOptions.lookaheadM
+            << " m | curve span " << document_.guidanceOptions.curvatureHalfSpanM
+            << " m";
+    message_ = applied.str();
     error_.clear();
   }
 }
@@ -1461,8 +1505,10 @@ std::string Application::helpText() const {
          "(toggles attribute on selected points)\n"
          ":attr <name|clear|list> | :route <index|list|name x|kind x|delete i> | "
          ":merge <index> | :stitch | :import <path> | :track\n"
-         ":set width=3.5 speed=30 direction=forward | :dedup distance=0.05 | "
-         ":resample spacing=1.0 | :smooth iterations=2 | :lane <id>";
+         ":set width=3.5 speed=30 direction=forward | "
+         ":set lookahead=10 curve_span=4 (blank :set shows values) | "
+         ":dedup distance=0.05 | :resample spacing=1.0 | :smooth iterations=2 | "
+         ":lane <id>";
 }
 
 std::string Application::shortcutText() const {
