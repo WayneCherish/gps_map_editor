@@ -6,6 +6,47 @@
 并同时更新 `src/app/application.cpp` 中的 `helpText()` 与 `shortcutText()`（两者分别是
 `F1` 帮助面板与右下角常驻面板的内容）。
 
+## 0. 快速开始：在终端打开并加载地图
+
+只需要一个图形会话（桌面或已转发 `DISPLAY` 的终端）。下面的命令可直接复制执行。
+
+```bash
+# 1) 进入工程目录
+cd /home/wayne/.cache/awtest/ws/autoware/src/local/tools/gps_map_editor
+
+# 2) 首次使用先构建（已构建过可整段跳过）
+export LD_LIBRARY_PATH="$PWD/.deps/root/usr/lib/x86_64-linux-gnu"
+.deps/root/usr/bin/cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+.deps/root/usr/bin/cmake --build build -j4
+
+# 3) 启动并加载地图（运行不需要 LD_LIBRARY_PATH）
+./build/gps_map_editor map/demo_waypoints.yaml
+```
+
+地图路径是第一个命令行参数，支持 `.yaml` / `.yml` / `.geojson` / `.json` / `.csv` / `.osm`。
+工程自带的几个示例：
+
+```bash
+./build/gps_map_editor map/demo_waypoints.yaml         # 3 km 作业演示（22 段轨迹 + POI）
+./build/gps_map_editor map/demo_waypoints_debug.yaml   # 调试用演示
+./build/gps_map_editor map/example_waypoints.yaml      # 最小示例（含倒车段）
+```
+
+也可以在启动后再加载：`Ctrl+O` 输入路径打开，`Ctrl+Shift+O` 把另一条轨迹导入为新线路。
+
+启动后建议按这个顺序熟悉一遍（都在下文有详细说明）：
+
+1. `F` 适应视野，`B` 显隐底图，滚轮缩放、右键拖动平移；
+2. `]` / `[` 切换线路，`R` 显隐其它线路；
+3. `G` 看航向箭头与 10 m 预瞄连线，`K` 按综合限速看速度剖面；
+4. `A` 试一次两点对齐（`Esc` 取消，不会改数据）；
+5. `Ctrl+Shift+E` 导出当前线路 CSV，`F1` 展开完整帮助。
+
+关闭窗口（或窗口管理器快捷键）即可退出。启动命令不要用 `timeout` 包裹，否则到点会被强制结束。
+
+## 目录
+
+- 快速开始：见 [0. 快速开始](#0-快速开始在终端打开并加载地图)
 - 快捷键：见 [1. 键盘](#1-键盘)
 - 鼠标：见 [2. 鼠标](#2-鼠标)
 - 命令行：见 [3. 命令行](#3-命令行)
