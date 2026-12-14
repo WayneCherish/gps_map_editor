@@ -22,6 +22,7 @@ cd /home/wayne/.cache/awtest/ws/autoware/src/local/tools/gps_map_editor
 - [4. 提交前验证清单](#4-提交前验证清单)
 - [5. 功能与操作手册](#5-功能与操作手册)
 - 逐项验证与预期输出见 [VERIFICATION.md](VERIFICATION.md)
+- 快捷键、鼠标、命令与 CSV 列的完整清单见 [SHORTCUTS.md](SHORTCUTS.md)
 
 ---
 
@@ -377,6 +378,8 @@ export LD_LIBRARY_PATH="$PWD/.deps/root/usr/lib/x86_64-linux-gnu"
 
 窗口右下角常驻显示快捷键定义，右上角显示线路列表（`*` 表示当前编辑线路），不再需要先按 F1。F1 仍可展开完整帮助。
 
+完整清单（键盘 / 鼠标 / 命令行 / CSV 列）以 [SHORTCUTS.md](SHORTCUTS.md) 为准；下表只列常用项。
+
 | 快捷键 | 功能 |
 | --- | --- |
 | `1` / `2` / `3` | 给选中点切换 停车点 / 闸机 / 机位等待 |
@@ -682,5 +685,30 @@ segments:
 - 只对齐当前轨迹；不支持镜像（镜像轨迹请先处理再导入）。
 - 对齐后 `origin` 保持不变，局部 x/y 由 `recomputeDerived` 按新经纬度重算；若轨迹原本来自虚构 origin，ENU 原点仍停留在虚构位置，但经纬度已是真实值。
 - 目前只有鼠标模式，没有 `:align` 命令。
+
+### 5.11 制导数据：航向、预瞄、曲率与限速
+
+`src/core/guidance.{hpp,cpp}` 在 `recomputeDerived()` 中为每条线路的每个点计算
+`PointGuidance`，结果缓存在 `Lane::guidance`（与 `centerline` 等长，**不写入 YAML**），
+供渲染叠加层与 CSV 导出共用，避免两边各算一套。
+
+| 值 | 计算 |
+| --- | --- |
+| `headingDeg` | 中心差分切线方位角（北偏东顺时针）；`direction=backward` 时 +180 度 |
+| `nextHeadingDeg` | 当前点 → 下一点的方位角 |
+| `lookahead` | 沿弧长向前 10 m 的插值点（末端截断）及其方位角 |
+| `curvature1pm` | 取前后各约 3–5 m（目标 4 m）的邻点，三点 Menger 曲率，左转为正 |
+| `curvatureSpeedKph` | `sqrt(a_lat * R) * 3.6`，`a_lat = 1.0 m/s²`；半径 > 100 km 视为直线 |
+| `speedLimitKph` | `min(曲率限速, 线路最大限速)` |
+
+首尾点以及离端点不足 3 m 的点 `curvatureValid = false`；短于 6 m 的泊车短段放宽为
+「可取到的最远邻点」。所有约定与 CSV 列定义见 [SHORTCUTS.md](SHORTCUTS.md#5-csv-导出列)。
+
+控制坐标系由 `makeControlFrame()` / `toControlFrame()` 提供：原点在起点、+x 为车头朝向、
++y 为左侧；倒车线路的 heading 已翻转，因此 +x 始终是车辆实际前进方向。
+
+可视化：`G` 开航向箭头 + 10 m 预瞄连线，`K` 开按综合限速着色的速度剖面；倒车轨迹
+（`direction=backward`）无需叠加层，始终以品红色显示。
+
 
 
