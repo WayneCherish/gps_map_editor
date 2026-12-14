@@ -702,9 +702,10 @@ segments:
 | `speedLimitKph` | `min(曲率限速, 线路最大限速)` |
 
 首尾点以及离端点不足「0.75 倍曲率跨度」的点 `curvatureValid = false`；短于两倍该跨度的
-泊车短段放宽为「可取到的最远邻点」。预瞄距离和曲率跨度可用 `:set lookahead=<米>`
-与 `:set curve_span=<米>` 在会话内调整（`GuidanceOptions` 挂在 `Document` 上，
-默认 10 m / 4 m，不写入 YAML；不带参数的 `:set` 打印当前值）。所有约定与 CSV 列定义见
+泊车短段放宽为「可取到的最远邻点」。预瞄距离、曲率跨度和横向加速度可用
+`:set lookahead=<米>` / `:set curve_span=<米>` / `:set lat_acc=<米/秒²>` 在会话内调整
+（`GuidanceOptions` 挂在 `Document` 上，默认 10 m / 4 m / 1.0 m/s²，不写入 YAML；
+不带参数的 `:set` 打印当前值）。所有约定与 CSV 列定义见
 [SHORTCUTS.md](SHORTCUTS.md#5-csv-导出列)。
 
 控制坐标系由 `makeControlFrame()` / `toControlFrame()` 提供：原点在起点、+x 为车头朝向、

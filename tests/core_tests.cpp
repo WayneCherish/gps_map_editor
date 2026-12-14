@@ -732,7 +732,7 @@ void testGuidanceCurvatureArc() {
   }
   gme::Lane lane = laneFromEnu(enu, origin);
   lane.speedLimitKph = 30.0;
-  const gme::Document document = documentFromLane(lane, origin);
+  gme::Document document = documentFromLane(lane, origin);
   const gme::Lane& result = document.routes.front();
   const std::size_t middle = result.guidance.size() / 2;
 
@@ -747,6 +747,16 @@ void testGuidanceCurvatureArc() {
             "combined limit picks the curvature restriction");
   check(result.guidance[middle].speedLimitKph < result.guidance[middle].maxSpeedKph,
         "curvature limit is below the track limit");
+
+  // Lateral acceleration is adjustable: 4 m/s2 doubles the curvature limit.
+  document.guidanceOptions.maxLateralAccelerationMps2 = 4.0;
+  gme::recomputeDerived(document);
+  checkNear(document.routes.front().guidance[middle].curvatureSpeedKph,
+            std::sqrt(4.0 * radius) * 3.6, 0.05, "lat_acc option doubles the limit");
+  document.guidanceOptions.maxLateralAccelerationMps2 = 0.5;
+  gme::recomputeDerived(document);
+  checkNear(document.routes.front().guidance[middle].curvatureSpeedKph,
+            std::sqrt(0.5 * radius) * 3.6, 0.05, "lat_acc option halves the limit");
 }
 
 void testGuidanceReverseAndControlFrame() {

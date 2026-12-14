@@ -679,6 +679,12 @@ void Application::executeCommand(const std::string& command) {
           }
           document_.guidanceOptions.curvatureHalfSpanM = numeric;
           recomputeOnly = true;
+        } else if (key == "lat_acc" || key == "lat_accel") {
+          if (!parseNumber(value, numeric) || numeric <= 0.0 || numeric > 20.0) {
+            throw std::runtime_error("lat_acc must be in (0, 20] m/s2");
+          }
+          document_.guidanceOptions.maxLateralAccelerationMps2 = numeric;
+          recomputeOnly = true;
         } else {
           throw std::runtime_error("unknown set key: " + key);
         }
@@ -883,7 +889,8 @@ void Application::executeCommand(const std::string& command) {
     applied.precision(2);
     applied << "guidance params: lookahead " << document_.guidanceOptions.lookaheadM
             << " m | curve span " << document_.guidanceOptions.curvatureHalfSpanM
-            << " m";
+            << " m | lat acc " << document_.guidanceOptions.maxLateralAccelerationMps2
+            << " m/s2";
     message_ = applied.str();
     error_.clear();
   }
@@ -1506,7 +1513,7 @@ std::string Application::helpText() const {
          ":attr <name|clear|list> | :route <index|list|name x|kind x|delete i> | "
          ":merge <index> | :stitch | :import <path> | :track\n"
          ":set width=3.5 speed=30 direction=forward | "
-         ":set lookahead=10 curve_span=4 (blank :set shows values) | "
+         ":set lookahead=10 curve_span=4 lat_acc=1.0 (blank :set shows values) | "
          ":dedup distance=0.05 | :resample spacing=1.0 | :smooth iterations=2 | "
          ":lane <id>";
 }

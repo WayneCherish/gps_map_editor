@@ -132,6 +132,7 @@
 :set lookahead=<米>     预瞄距离，默认 10，取值 (0, 200]
 :set curve_span=<米>    曲率前后邻点的目标弧长，默认 4，取值 [0.2, 50]；
                         实际接受窗口为目标值的 ±25%（默认即 3–5 m）
+:set lat_acc=<米/秒²>   曲率限速用的横向加速度上限，默认 1.0，取值 (0, 20]
 :set                    不带参数时打印当前制导参数
 
 :dedup distance=<米>    去除重复点
@@ -139,7 +140,7 @@
 :smooth iterations=<n>  Chaikin 平滑（1..10）
 ```
 
-`lookahead` / `curve_span` 只影响派生数据（航向、预瞄、曲率、限速）与会话内视图，
+`lookahead` / `curve_span` / `lat_acc` 只影响派生数据（航向、预瞄、曲率、限速）与会话内视图，
 不写入 YAML，也不会把线路标记为 `edited`；重新打开文件恢复默认值。
 
 ### 3.4 文件与信息
@@ -214,18 +215,18 @@ ctrl_x,ctrl_y[,ele]
 | --- | --- | --- | --- |
 | 预瞄距离 | 10 m | `:set lookahead=<米>` | 沿折线弧长取点，末端截断 |
 | 曲率前后跨度 | 目标 4 m（窗口 3–5 m） | `:set curve_span=<米>` | 按弧长选邻点，接受窗口为 ±25%；点距 0.2 m 时约等于前后各第 20 点 |
-| 横向加速度上限 | 1.0 m/s² | 固定 | 曲率限速 `v = sqrt(1.0 * R)` |
+| 横向加速度上限 | 1.0 m/s² | `:set lat_acc=<米/秒²>` | 曲率限速 `v = sqrt(a_lat * R)`，取值 (0, 20] |
 | 最短可算轨迹 | 6 m | 随 `curve_span` 变化 | 短于 1.5 倍跨度时放宽为「可取到的最远邻点」 |
 
 当前生效值可用不带参数的 `:set` 查看，例如：
 
 ```text
-:set lookahead=6.0 curve_span=3.0
+:set lookahead=6.0 curve_span=3.0 lat_acc=0.8
 :set
-guidance params: lookahead 6.00 m | curve span 3.00 m | lat acc 1.00 m/s2
+guidance params: lookahead 6.00 m | curve span 3.00 m | lat acc 0.80 m/s2
 ```
 
-这两项是**会话级设置**，不写入 YAML；修改后所有线路的派生列立即重算，重新打开文件恢复默认值。
+这三项是**会话级设置**，不写入 YAML；修改后所有线路的派生列立即重算，重新打开文件恢复默认值。
 
 ### 5.3 空值与异常约定
 
