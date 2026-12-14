@@ -54,6 +54,15 @@ render::Vec2 toMercator(const GeoPoint& point) {
   return render::wgs84ToWebMercator(point.latitudeDeg, point.longitudeDeg);
 }
 
+const char* pointRoleText(PointRole role) {
+  switch (role) {
+    case PointRole::Start: return "start";
+    case PointRole::End: return "end";
+    case PointRole::Middle: return "middle";
+  }
+  return "middle";
+}
+
 double distanceToSegment(render::Vec2 point, render::Vec2 a, render::Vec2 b) {
   const double dx = b.x - a.x;
   const double dy = b.y - a.y;
@@ -154,6 +163,8 @@ int Application::run(int argc, char** argv) {
 
     renderState_.showBaseMap = showBaseMap_;
     renderState_.showOtherRoutes = showOtherRoutes_;
+    renderState_.showGuidance = showGuidance_;
+    renderState_.showSpeedProfile = showSpeedProfile_;
     renderState_.selectedNodes.assign(selection_.begin(), selection_.end());
     renderState_.selectedNode = selection_.empty() ? -1 : *selection_.begin();
     renderState_.boxSelecting = boxSelecting_;
@@ -393,6 +404,20 @@ void Application::handleKey(int key, int action, int mods) {
       break;
     case GLFW_KEY_R:
       showOtherRoutes_ = !showOtherRoutes_;
+      break;
+    case GLFW_KEY_G:
+      showGuidance_ = !showGuidance_;
+      message_ = showGuidance_
+                     ? "guidance overlay on: heading arrows + 10 m lookahead"
+                     : "guidance overlay off";
+      error_.clear();
+      break;
+    case GLFW_KEY_K:
+      showSpeedProfile_ = !showSpeedProfile_;
+      message_ = showSpeedProfile_
+                     ? "speed profile on: colour by combined speed limit (grey = no curvature)"
+                     : "speed profile off";
+      error_.clear();
       break;
     case GLFW_KEY_A:
       startAlignment();
@@ -1364,6 +1389,31 @@ void Application::updateStatus() {
       } else {
         for (const std::string& attribute : point.attributes) status << ' ' << attribute;
       }
+      if (static_cast<std::size_t>(index) < lane.guidance.size()) {
+        const PointGuidance& guidance = lane.guidance[static_cast<std::size_t>(index)];
+        status.precision(3);
+        status << "\nheading " << guidance.headingDeg << " deg"
+               << (guidance.reverse ? " (reverse)" : "")
+               << " | role " << pointRoleText(guidance.role)
+               << " | lookahead " << guidance.lookaheadDistanceM << " m";
+        status.precision(6);
+        status << "\ncurvature ";
+        if (guidance.curvatureValid) {
+          status << guidance.curvature1pm << " 1/m span " << guidance.curvatureSpanM << " m";
+        } else {
+          status << "n/a (too close to a track end)";
+        }
+        status.precision(2);
+        status << " | v_curv ";
+        if (guidance.hasCurvatureSpeed) {
+          status << guidance.curvatureSpeedKph;
+        } else {
+          status << "n/a";
+        }
+        status << " kph | limit " << guidance.speedLimitKph << " / max "
+               << guidance.maxSpeedKph << " kph";
+        status.precision(2);
+      }
     }
   }
   if (alignStage_ != AlignStage::None) {
@@ -1403,6 +1453,8 @@ std::string Application::helpText() const {
          "double-click line to insert | Delete remove | right drag pan | wheel zoom\n"
          "[ ] switch route | Ctrl+M stitch all routes | R show other routes | "
          "F fit | B basemap | Ctrl+Z undo | Ctrl+Y redo\n"
+         "G guidance overlay (heading arrows + 10 m lookahead) | "
+         "K speed profile (curvature / limit colours)\n"
          "A two-point align: click track node, then matching map position, twice; "
          "Enter apply | T add 3rd point | Esc cancel\n"
          "1 stop | 2 gate | 3 berth-wait | 4 lc-start | 5 lc-end | 6 unload | 7 charge "
@@ -1416,6 +1468,7 @@ std::string Application::helpText() const {
 std::string Application::shortcutText() const {
   return "1 stop  2 gate  3 berth-wait  4 lc-start  5 lc-end  6 unload  7 charge\n"
          "[ ] route prev/next | Ctrl+Shift+O import | Ctrl+M stitch | R other routes\n"
+         "G heading+lookahead | K speed profile | B basemap | A two-point align\n"
          "mouse wheel zoom | +/- zoom | right-drag pan | F fit | F1 help\n"
          "Ctrl+O open | Ctrl+S save | Ctrl+Shift+S save as | Ctrl+Z/Y undo/redo\n"
          "Del remove | : command line";

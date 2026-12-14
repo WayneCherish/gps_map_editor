@@ -1,6 +1,7 @@
 #include "core/align.hpp"
 #include "core/geo.hpp"
 #include "core/geometry.hpp"
+#include "core/guidance.hpp"
 #include "core/history.hpp"
 #include "io/csv_io.hpp"
 #include "io/document_io.hpp"
@@ -14,7 +15,9 @@
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
+#include <fstream>
 #include <iostream>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -65,6 +68,14 @@ gme::GeoPoint pointAt(double x, double y) {
   point.x = x;
   point.y = y;
   return point;
+}
+
+std::vector<std::string> splitFields(const std::string& line) {
+  std::vector<std::string> fields;
+  std::istringstream input(line);
+  std::string field;
+  while (std::getline(input, field, ',')) fields.push_back(field);
+  return fields;
 }
 
 void testEnuRoundTrip() {
@@ -649,6 +660,219 @@ void testLoadRtkSampleYaml() {
   std::filesystem::remove_all(directory, error);
 }
 
+// Builds a lane from ENU coordinates so the tests do not depend on the
+// projection precision of hand-written lat/lon values.
+gme::Lane laneFromEnu(const std::vector<std::pair<double, double>>& enu,
+                      const gme::LocalOrigin& origin) {
+  gme::Lane lane;
+  for (const auto& coordinate : enu) {
+    const gme::GeodeticPoint geo = gme::enuToGeodetic({coordinate.first, coordinate.second, 0.0},
+                                                      origin);
+    gme::GeoPoint point;
+    point.latitudeDeg = geo.latitudeDeg;
+    point.longitudeDeg = geo.longitudeDeg;
+    lane.centerline.push_back(point);
+  }
+  return lane;
+}
+
+gme::Document documentFromLane(const gme::Lane& lane, const gme::LocalOrigin& origin) {
+  gme::Document document;
+  document.origin = origin;
+  document.routes.push_back(lane);
+  gme::recomputeDerived(document);
+  return document;
+}
+
+void testGuidanceStraight() {
+  const gme::LocalOrigin origin{31.15, 121.78, 0.0, true};
+  std::vector<std::pair<double, double>> enu;
+  for (int i = 0; i <= 100; ++i) enu.emplace_back(0.0, i * 0.2);  // 0..20 m north
+  gme::Lane lane = laneFromEnu(enu, origin);
+  lane.speedLimitKph = 30.0;
+  const gme::Document document = documentFromLane(lane, origin);
+  const gme::Lane& result = document.routes.front();
+
+  check(result.guidance.size() == result.centerline.size(),
+        "guidance has one entry per point");
+  checkNear(result.guidance[50].headingDeg, 0.0, 1e-6, "straight north heading");
+  checkNear(result.guidance[50].nextHeadingDeg, 0.0, 1e-6, "next-point connector heading");
+  check(result.guidance.front().role == gme::PointRole::Start, "first point is start");
+  check(result.guidance.back().role == gme::PointRole::End, "last point is end");
+  check(result.guidance[50].role == gme::PointRole::Middle, "middle point role");
+
+  check(result.guidance[50].curvatureValid, "middle point has a curvature fit");
+  checkNear(result.guidance[50].curvature1pm, 0.0, 1e-9, "straight curvature is zero");
+  checkNear(result.guidance[50].curvatureSpanM, 4.0, 0.25, "curvature span near 4 m");
+  check(!result.guidance[50].hasCurvatureSpeed,
+        "straight track has no curvature speed restriction");
+  checkNear(result.guidance[50].speedLimitKph, 30.0, 1e-9,
+            "straight track keeps the track speed limit");
+  check(!result.guidance.front().curvatureValid,
+        "first point cannot fit a curvature");
+  check(!result.guidance.back().curvatureValid, "last point cannot fit a curvature");
+  check(!result.guidance[5].curvatureValid, "point too close to the start is invalid");
+
+  check(result.guidance.front().hasLookahead, "start point has a lookahead point");
+  checkNear(result.guidance.front().lookaheadDistanceM, 10.0, 1e-6,
+            "lookahead is 10 m ahead");
+  checkNear(result.guidance.front().lookahead.y, 10.0, 1e-6, "lookahead point y");
+  checkNear(result.guidance.front().lookaheadHeadingDeg, 0.0, 1e-6,
+            "lookahead heading north");
+  check(!result.guidance.back().hasLookahead, "last point has no lookahead");
+}
+
+void testGuidanceCurvatureArc() {
+  const gme::LocalOrigin origin{31.15, 121.78, 0.0, true};
+  const double radius = 50.0;
+  std::vector<std::pair<double, double>> enu;
+  const double step = 0.2 / radius;
+  for (double angle = 0.0; angle <= 3.14159265358979323846 + 1e-12; angle += step) {
+    enu.emplace_back(radius * std::cos(angle), radius * std::sin(angle));
+  }
+  gme::Lane lane = laneFromEnu(enu, origin);
+  lane.speedLimitKph = 30.0;
+  const gme::Document document = documentFromLane(lane, origin);
+  const gme::Lane& result = document.routes.front();
+  const std::size_t middle = result.guidance.size() / 2;
+
+  check(result.guidance[middle].curvatureValid, "arc point has a curvature fit");
+  checkNear(result.guidance[middle].curvature1pm, 1.0 / radius, 1e-5,
+            "3-point curvature matches 1/R");
+  check(result.guidance[middle].curvature1pm > 0.0, "left turn has positive curvature");
+  check(result.guidance[middle].hasCurvatureSpeed, "arc has a curvature speed limit");
+  checkNear(result.guidance[middle].curvatureSpeedKph,
+            std::sqrt(1.0 * radius) * 3.6, 0.05, "curvature speed limit sqrt(a*R)");
+  checkNear(result.guidance[middle].speedLimitKph, std::sqrt(radius) * 3.6, 0.05,
+            "combined limit picks the curvature restriction");
+  check(result.guidance[middle].speedLimitKph < result.guidance[middle].maxSpeedKph,
+        "curvature limit is below the track limit");
+}
+
+void testGuidanceReverseAndControlFrame() {
+  const gme::LocalOrigin origin{31.15, 121.78, 0.0, true};
+  std::vector<std::pair<double, double>> enu;
+  for (int i = 0; i <= 60; ++i) enu.emplace_back(0.0, i * 0.2);  // 0..12 m north
+  gme::Lane lane = laneFromEnu(enu, origin);
+  lane.direction = gme::LaneDirection::Backward;
+  const gme::Document document = documentFromLane(lane, origin);
+  const gme::Lane& result = document.routes.front();
+
+  check(result.guidance[30].reverse, "reverse lane marks its points");
+  checkNear(result.guidance[30].headingDeg, 180.0, 1e-6,
+            "reverse lane heading is flipped 180 deg");
+  checkNear(result.guidance[30].nextHeadingDeg, 0.0, 1e-6,
+            "next-point connector stays geometric");
+
+  const gme::ControlFrame frame = gme::makeControlFrame(result);
+  check(frame.valid, "control frame is valid");
+  checkNear(frame.headingDeg, 180.0, 1e-6, "reverse control frame heading");
+  const gme::FramePoint forwardPoint =
+      gme::toControlFrame(frame, result.centerline[25]);  // 5 m north of the start
+  checkNear(forwardPoint.x, -5.0, 1e-6, "reverse control frame x points backwards");
+  checkNear(forwardPoint.y, 0.0, 1e-6, "reverse control frame y (no lateral offset)");
+
+  gme::Lane east = laneFromEnu({{0.0, 0.0}, {10.0, 0.0}}, origin);
+  const gme::Document eastDocument = documentFromLane(east, origin);
+  const gme::ControlFrame eastFrame = gme::makeControlFrame(eastDocument.routes.front());
+  checkNear(eastFrame.headingDeg, 90.0, 1e-6, "east lane control frame heading");
+  const gme::FramePoint eastPoint = gme::toControlFrame(
+      eastFrame, eastDocument.routes.front().centerline[1]);
+  checkNear(eastPoint.x, 10.0, 1e-6, "east control frame forward");
+  checkNear(eastPoint.y, 0.0, 1e-6, "east control frame left");
+}
+
+void testGuidanceCsvColumns() {
+  const gme::LocalOrigin origin{31.15, 121.78, 0.0, true};
+  std::vector<std::pair<double, double>> enu;
+  for (int i = 0; i <= 40; ++i) enu.emplace_back(0.0, i * 0.2);
+  gme::Lane lane = laneFromEnu(enu, origin);
+  lane.speedLimitKph = 25.0;
+  const gme::Document document = documentFromLane(lane, origin);
+
+  const std::filesystem::path directory = temporaryDirectory();
+  const auto path = directory / "guidance.csv";
+  gme::writeCsv(document, path);
+
+  std::vector<std::string> lines;
+  {
+    std::ifstream input(path);
+    std::string line;
+    while (std::getline(input, line)) {
+      if (!line.empty()) lines.push_back(line);
+    }
+  }
+  check(!lines.empty(), "guidance CSV is written");
+  if (!lines.empty()) {
+    const auto header = splitFields(lines.front());
+    const auto headerIndex = [&header](const std::string& name) {
+      for (std::size_t i = 0; i < header.size(); ++i) {
+        if (header[i] == name) return static_cast<int>(i);
+      }
+      return -1;
+    };
+    check(headerIndex("heading_deg") >= 0, "CSV has heading_deg");
+    check(headerIndex("next_heading_deg") >= 0, "CSV has next_heading_deg");
+    check(headerIndex("lookahead_distance_m") >= 0, "CSV has lookahead_distance_m");
+    check(headerIndex("curvature_1pm") >= 0, "CSV has curvature_1pm");
+    check(headerIndex("curvature_valid") >= 0, "CSV has curvature_valid");
+    check(headerIndex("curvature_speed_kph") >= 0, "CSV has curvature_speed_kph");
+    check(headerIndex("max_speed_kph") >= 0, "CSV has max_speed_kph");
+    check(headerIndex("speed_limit_kph") >= 0, "CSV has speed_limit_kph");
+    check(headerIndex("ctrl_x") >= 0, "CSV has ctrl_x");
+    check(headerIndex("reverse") >= 0, "CSV has reverse");
+    check(headerIndex("point_role") >= 0, "CSV has point_role");
+
+    const int roleColumn = headerIndex("point_role");
+    const int validColumn = headerIndex("curvature_valid");
+    const auto first = splitFields(lines[1]);
+    const auto last = splitFields(lines.back());
+    check(first.size() == header.size(), "first CSV row matches the header width");
+    check(last.size() == header.size(), "last CSV row matches the header width");
+    check(roleColumn >= 0 && static_cast<std::size_t>(roleColumn) < first.size() &&
+              first[static_cast<std::size_t>(roleColumn)] == "start",
+          "CSV marks the first point as start");
+    check(roleColumn >= 0 && static_cast<std::size_t>(roleColumn) < last.size() &&
+              last[static_cast<std::size_t>(roleColumn)] == "end",
+          "CSV marks the last point as end");
+    check(validColumn >= 0 && static_cast<std::size_t>(validColumn) < first.size() &&
+              first[static_cast<std::size_t>(validColumn)] == "0",
+          "CSV marks the first point curvature as invalid");
+    const auto middle = splitFields(lines[lines.size() / 2]);
+    check(validColumn >= 0 && static_cast<std::size_t>(validColumn) < middle.size() &&
+              middle[static_cast<std::size_t>(validColumn)] == "1",
+          "CSV marks a middle point curvature as valid");
+  }
+
+  // Reverse lanes must carry the flag in every row so downstream consumers can
+  // flip control conventions without guessing.
+  gme::Lane reverse = lane;
+  reverse.direction = gme::LaneDirection::Backward;
+  const gme::Document reverseDocument = documentFromLane(reverse, origin);
+  const auto reversePath = directory / "guidance_reverse.csv";
+  gme::writeCsv(reverseDocument, reversePath);
+  std::string reverseHeader;
+  std::string reverseRow;
+  {
+    std::ifstream input(reversePath);
+    std::getline(input, reverseHeader);
+    std::getline(input, reverseRow);
+  }
+  const auto reverseHeaderFields = splitFields(reverseHeader);
+  int reverseColumn = -1;
+  for (std::size_t i = 0; i < reverseHeaderFields.size(); ++i) {
+    if (reverseHeaderFields[i] == "reverse") reverseColumn = static_cast<int>(i);
+  }
+  const auto reverseFields = splitFields(reverseRow);
+  check(reverseColumn >= 0 &&
+            static_cast<std::size_t>(reverseColumn) < reverseFields.size() &&
+            reverseFields[static_cast<std::size_t>(reverseColumn)] == "1",
+        "CSV marks reverse points");
+
+  std::error_code error;
+  std::filesystem::remove_all(directory, error);
+}
+
 }  // namespace
 
 int main() {
@@ -663,6 +887,10 @@ int main() {
   testFormatRoundTrips();
   testMultiRouteAttributesRoundTrip();
   testAlignmentTransform();
+  testGuidanceStraight();
+  testGuidanceCurvatureArc();
+  testGuidanceReverseAndControlFrame();
+  testGuidanceCsvColumns();
   testUploadedSample();
   testYamlRoundTrip();
   testYamlProjectMetadata();

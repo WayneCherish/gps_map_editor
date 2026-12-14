@@ -1,6 +1,7 @@
 #include "io/csv_io.hpp"
 
 #include "core/geometry.hpp"
+#include "core/guidance.hpp"
 #include "io/io_internal.hpp"
 
 #include <algorithm>
@@ -65,6 +66,24 @@ std::size_t findColumn(const std::vector<std::string>& fields,
     }
   }
   return kNoColumn;
+}
+
+// Fixed-precision cell. Empty cells (invalid or inapplicable values) are
+// emitted as empty fields instead of nan/0 so downstream code cannot silently
+// use a meaningless number.
+std::string fixedText(double value, int precision) {
+  std::ostringstream out;
+  out << std::fixed << std::setprecision(precision) << value;
+  return out.str();
+}
+
+const char* roleText(PointRole role) {
+  switch (role) {
+    case PointRole::Start: return "start";
+    case PointRole::End: return "end";
+    case PointRole::Middle: return "middle";
+  }
+  return "middle";
 }
 
 }  // namespace
@@ -135,21 +154,62 @@ Document readCsv(const std::filesystem::path& path) {
 void writeCsv(const Document& document, const std::filesystem::path& path) {
   Document outputDocument = document;
   recomputeDerived(outputDocument);
-  const auto& points = outputDocument.lane().centerline;
+  const Lane& lane = outputDocument.lane();
+  const auto& points = lane.centerline;
   const bool hasElevation =
       std::any_of(points.begin(), points.end(),
                   [](const GeoPoint& point) { return point.elevation.has_value(); });
   const auto number = [](double value) { return value == 0.0 ? 0.0 : value; };
+  std::vector<PointGuidance> guidance = lane.guidance;
+  if (guidance.size() != points.size()) computeGuidance(lane, guidance);
+  const ControlFrame frame = makeControlFrame(lane);
 
   std::ostringstream output;
   output << std::setprecision(std::numeric_limits<double>::max_digits10);
-  output << "latitude,longitude,x,y,azimuth_deg";
+  output << "latitude,longitude,x,y,azimuth_deg"
+            ",heading_deg,next_heading_deg,reverse,point_role"
+            ",lookahead_x,lookahead_y,lookahead_heading_deg,lookahead_distance_m"
+            ",curvature_1pm,curvature_valid,curvature_span_m"
+            ",curvature_speed_kph,max_speed_kph,speed_limit_kph"
+            ",ctrl_x,ctrl_y";
   if (hasElevation) output << ",ele";
   output << '\n';
-  for (const auto& point : points) {
+
+  for (std::size_t i = 0; i < points.size(); ++i) {
+    const GeoPoint& point = points[i];
+    const PointGuidance& guidanceAt = guidance[i];
+
     output << point.latitudeDeg << ',' << point.longitudeDeg << ','
            << number(point.x) << ',' << number(point.y) << ','
-           << number(point.azimuthDeg);
+           << number(point.azimuthDeg) << ','
+           << fixedText(guidanceAt.headingDeg, 3) << ',';
+    if (guidanceAt.hasNextHeading) {
+      output << fixedText(guidanceAt.nextHeadingDeg, 3);
+    }
+    output << ',' << (guidanceAt.reverse ? 1 : 0) << ',' << roleText(guidanceAt.role)
+           << ',';
+    if (guidanceAt.hasLookahead) {
+      output << fixedText(guidanceAt.lookahead.x, 3) << ','
+             << fixedText(guidanceAt.lookahead.y, 3) << ','
+             << fixedText(guidanceAt.lookaheadHeadingDeg, 3) << ','
+             << fixedText(guidanceAt.lookaheadDistanceM, 3) << ',';
+    } else {
+      output << ",,,,";
+    }
+    if (guidanceAt.curvatureValid) {
+      output << fixedText(guidanceAt.curvature1pm, 6) << ",1,"
+             << fixedText(guidanceAt.curvatureSpanM, 3) << ',';
+      if (guidanceAt.hasCurvatureSpeed) {
+        output << fixedText(guidanceAt.curvatureSpeedKph, 2);
+      }
+      output << ',' << fixedText(guidanceAt.maxSpeedKph, 2) << ','
+             << fixedText(guidanceAt.speedLimitKph, 2);
+    } else {
+      output << ",0,,," << fixedText(guidanceAt.maxSpeedKph, 2) << ','
+             << fixedText(guidanceAt.speedLimitKph, 2);
+    }
+    const FramePoint control = toControlFrame(frame, point);
+    output << ',' << fixedText(control.x, 3) << ',' << fixedText(control.y, 3);
     if (hasElevation) output << ',' << point.elevation.value_or(0.0);
     output << '\n';
   }

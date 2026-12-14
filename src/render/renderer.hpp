@@ -20,6 +20,10 @@ struct RenderState {
   bool showCenterline = true;
   bool showBoundaries = true;
   bool showNodes = true;
+  // Guidance overlay: heading arrows plus the 10 m preview chords.
+  bool showGuidance = false;
+  // Speed profile overlay: colour segments by the combined speed limit.
+  bool showSpeedProfile = false;
   bool laneSelected = false;
   int selectedNode = -1;
   std::vector<int> selectedNodes;
@@ -74,6 +78,11 @@ class Renderer {
                     const RenderState& state);
   void drawWorldPolyline(const std::vector<Vec2>& points, const Camera& camera,
                          float width, const Color& color);
+  // Draws the polyline in runs of equal class, one draw call per run.
+  void drawColoredRuns(const std::vector<Vec2>& points, const std::vector<int>& classes,
+                       const Camera& camera, float width,
+                       const std::vector<Color>& palette, const Color& fallback);
+  void drawHeadingArrow(Vec2 center, double headingDeg, float length, const Color& color);
   void drawScreenPolyline(const std::vector<Vec2>& points, float width,
                           const Color& color);
   void drawCircle(Vec2 center, float radius, const Color& color);

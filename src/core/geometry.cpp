@@ -1,6 +1,7 @@
 #include "core/geometry.hpp"
 
 #include "core/geo.hpp"
+#include "core/guidance.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -123,7 +124,10 @@ void recomputeDerived(Document& document) {
   if (!document.origin.valid) return;
 
   const EnuConverter converter(document.origin);
-  for (Lane& route : document.routes) recomputePoints(route.centerline, converter);
+  for (Lane& route : document.routes) {
+    recomputePoints(route.centerline, converter);
+    computeGuidance(route, route.guidance);
+  }
 }
 
 double polylineLength(const std::vector<GeoPoint>& points) {

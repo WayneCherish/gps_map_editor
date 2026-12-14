@@ -27,6 +27,7 @@ add_library(gme_core
   src/core/align.cpp
   src/core/geo.cpp
   src/core/geometry.cpp
+  src/core/guidance.cpp
   src/io/csv_io.cpp
   src/io/geojson_io.cpp
   src/io/osm_io.cpp

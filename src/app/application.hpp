@@ -130,6 +130,8 @@ class Application {
   bool showHelp_ = false;
   bool showBaseMap_ = true;
   bool showOtherRoutes_ = true;
+  bool showGuidance_ = false;
+  bool showSpeedProfile_ = false;
   std::string message_;
   std::string error_;
   std::string statusText_;

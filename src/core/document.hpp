@@ -73,6 +73,41 @@ struct LaneAlignment {
   std::vector<AlignAnchor> anchors;
 };
 
+// Role of a track node in the exported data. The first / last node cannot be
+// used the same way as intermediate nodes (no curvature fit, no lookahead at
+// the end), so they carry an explicit marker to keep consumers from misusing
+// them.
+enum class PointRole { Middle = 0, Start = 1, End = 2 };
+
+// Derived per-point values recomputed from the geometry after every edit.
+// Never serialised to YAML: only the geometry is stored there.
+struct PointGuidance {
+  // Vehicle heading: path tangent, flipped by 180 deg on reverse (parking)
+  // lanes. Degrees clockwise from north, [0, 360).
+  double headingDeg = 0.0;
+  // Bearing of the connector to the next node (degrees clockwise from north).
+  double nextHeadingDeg = 0.0;
+  bool hasNextHeading = false;
+  bool reverse = false;
+  PointRole role = PointRole::Middle;
+
+  // Preview point `lookaheadM` ahead along the polyline (clamped at the end).
+  bool hasLookahead = false;
+  double lookaheadDistanceM = 0.0;
+  double lookaheadHeadingDeg = 0.0;
+  GeoPoint lookahead;
+
+  // 3-point curvature (1/m), positive turning left. Valid only when both
+  // neighbours exist within the configured arc-distance window.
+  bool curvatureValid = false;
+  double curvature1pm = 0.0;
+  double curvatureSpanM = 0.0;  // shorter of the two neighbour distances
+  bool hasCurvatureSpeed = false;
+  double curvatureSpeedKph = 0.0;
+  double maxSpeedKph = 0.0;     // track speed limit
+  double speedLimitKph = 0.0;   // min(curvature limit, track limit)
+};
+
 // A Lane is one editable track in the project. Several tracks may be loaded at
 // the same time; they may overlap and are edited independently.
 struct Lane {
@@ -88,6 +123,8 @@ struct Lane {
   // the track was never aligned.
   LaneAlignment alignment;
   std::vector<GeoPoint> centerline;
+  // Derived guidance, same size as `centerline`; recomputed on every edit.
+  std::vector<PointGuidance> guidance;
   double width = 3.5;
   double speedLimitKph = 30.0;
   LaneDirection direction = LaneDirection::Forward;

@@ -258,6 +258,15 @@ void Renderer::drawDocument(const Document& document, const Camera& camera,
         std::clamp(document.activeRoute, 0, static_cast<int>(document.routes.size()) - 1);
   }
 
+  // Reverse (parking) points use their own colour so a backwards stretch is
+  // obvious on the map. Class 5 in the speed palette marks points that are too
+  // close to a track end for a 3-point curvature fit.
+  const std::vector<Color> speedPalette = {
+      {0.95F, 0.25F, 0.25F, 0.95F}, {0.98F, 0.55F, 0.15F, 0.95F},
+      {0.98F, 0.85F, 0.20F, 0.95F}, {0.55F, 0.90F, 0.35F, 0.95F},
+      {0.25F, 0.85F, 0.55F, 0.95F}, {0.60F, 0.62F, 0.68F, 0.90F},
+  };
+
   for (std::size_t index = 0; index < document.routes.size(); ++index) {
     const Lane& route = document.routes[index];
     const bool active = static_cast<int>(index) == activeRoute;
@@ -273,17 +282,57 @@ void Renderer::drawDocument(const Document& document, const Camera& camera,
                         {0.35F, 0.75F, 1.0F, 0.85F});
     }
 
+    const bool hasGuidance = route.guidance.size() == route.centerline.size();
     if (state.showCenterline && !centerline.empty()) {
-      if (active) {
-        drawWorldPolyline(centerline, camera, 3.0F,
-                          state.laneSelected
-                              ? std::array<float, 4>{1.0F, 0.62F, 0.20F, 1.0F}
-                              : std::array<float, 4>{1.0F, 0.78F, 0.28F, 1.0F});
-      } else {
-        const bool charging = route.kind == "charge";
-        drawWorldPolyline(centerline, camera, 2.0F,
-                          charging ? std::array<float, 4>{0.72F, 0.50F, 1.0F, 0.65F}
-                                   : std::array<float, 4>{0.45F, 0.72F, 1.0F, 0.55F});
+      const float lineWidth = active ? 3.0F : 2.0F;
+      std::vector<int> classes(centerline.size(), 0);
+      bool colorised = false;
+
+      if (state.showSpeedProfile && hasGuidance && active) {
+        const double maxSpeed = std::max(1.0, route.speedLimitKph);
+        for (std::size_t i = 0; i < classes.size(); ++i) {
+          const PointGuidance& guidance = route.guidance[i];
+          if (!guidance.curvatureValid) {
+            classes[i] = 5;
+          } else {
+            const double ratio =
+                std::clamp(guidance.speedLimitKph / maxSpeed, 0.0, 0.999);
+            classes[i] = static_cast<int>(ratio * 5.0);
+          }
+        }
+        drawColoredRuns(centerline, classes, camera, lineWidth, speedPalette,
+                        speedPalette[5]);
+        colorised = true;
+      } else if (hasGuidance) {
+        bool hasReverse = false;
+        for (std::size_t i = 0; i < classes.size(); ++i) {
+          if (route.guidance[i].reverse) {
+            classes[i] = 1;
+            hasReverse = true;
+          }
+        }
+        if (hasReverse) {
+          const Color forward = active ? Color{1.0F, 0.78F, 0.28F, 1.0F}
+                                       : Color{0.45F, 0.72F, 1.0F, 0.55F};
+          const Color backwards{1.00F, 0.35F, 0.85F, active ? 1.0F : 0.75F};
+          drawColoredRuns(centerline, classes, camera, lineWidth,
+                          std::vector<Color>{forward, backwards}, backwards);
+          colorised = true;
+        }
+      }
+
+      if (!colorised) {
+        if (active) {
+          drawWorldPolyline(centerline, camera, lineWidth,
+                            state.laneSelected
+                                ? std::array<float, 4>{1.0F, 0.62F, 0.20F, 1.0F}
+                                : std::array<float, 4>{1.0F, 0.78F, 0.28F, 1.0F});
+        } else {
+          const bool charging = route.kind == "charge";
+          drawWorldPolyline(centerline, camera, lineWidth,
+                            charging ? std::array<float, 4>{0.72F, 0.50F, 1.0F, 0.65F}
+                                     : std::array<float, 4>{0.45F, 0.72F, 1.0F, 0.55F});
+        }
       }
     }
 
@@ -295,10 +344,41 @@ void Renderer::drawDocument(const Document& document, const Camera& camera,
         const bool selected =
             std::find(state.selectedNodes.begin(), state.selectedNodes.end(),
                       static_cast<int>(i)) != state.selectedNodes.end();
+        const bool reversePoint = hasGuidance && route.guidance[i].reverse;
         if (selected) {
           drawCircle(screen, 7.0F, {1.0F, 0.25F, 0.25F, 1.0F});
+        } else if (reversePoint) {
+          drawCircle(screen, 3.5F, {1.0F, 0.35F, 0.85F, 0.95F});
         } else {
           drawCircle(screen, 3.0F, {0.95F, 0.97F, 1.0F, 0.9F});
+        }
+      }
+    }
+
+    // First / last node markers: green start, red end.
+    if (active && centerline.size() >= 2) {
+      drawDiamond(camera.worldToScreen(centerline.front()), 8.0F,
+                  {0.20F, 1.0F, 0.45F, 0.95F});
+      drawDiamond(camera.worldToScreen(centerline.back()), 8.0F,
+                  {1.0F, 0.30F, 0.30F, 0.95F});
+    }
+
+    // Guidance overlay: heading arrows plus the preview chords. Sampled so a
+    // dense 0.2 m track does not turn into an unreadable blob.
+    if (active && state.showGuidance && centerline.size() >= 2) {
+      const std::size_t stride = std::max<std::size_t>(1, centerline.size() / 60);
+      for (std::size_t i = 0; i + 1 < centerline.size(); i += stride) {
+        const PointGuidance& guidance =
+            hasGuidance ? route.guidance[i] : PointGuidance{};
+        const Vec2 origin = camera.worldToScreen(centerline[i]);
+        drawHeadingArrow(origin, guidance.headingDeg, 14.0F,
+                         guidance.reverse ? Color{1.0F, 0.40F, 0.90F, 0.95F}
+                                          : Color{0.35F, 1.0F, 0.95F, 0.95F});
+        if (guidance.hasLookahead) {
+          const Vec2 preview = camera.worldToScreen(wgs84ToWebMercator(
+              guidance.lookahead.latitudeDeg, guidance.lookahead.longitudeDeg));
+          drawScreenPolyline({origin, preview}, 1.2F, {0.30F, 0.85F, 1.0F, 0.55F});
+          drawCircle(preview, 2.5F, {0.30F, 0.85F, 1.0F, 0.90F});
         }
       }
     }
@@ -382,6 +462,54 @@ void Renderer::drawWorldPolyline(const std::vector<Vec2>& points, const Camera& 
   screen.reserve(points.size());
   for (const Vec2 point : points) screen.push_back(camera.worldToScreen(point));
   drawScreenPolyline(screen, width, color);
+}
+
+void Renderer::drawColoredRuns(const std::vector<Vec2>& points,
+                               const std::vector<int>& classes, const Camera& camera,
+                               float width, const std::vector<Color>& palette,
+                               const Color& fallback) {
+  if (points.size() < 2) return;
+  const auto colorAt = [&](int value) -> Color {
+    if (value < 0 || value >= static_cast<int>(palette.size())) return fallback;
+    return palette[static_cast<std::size_t>(value)];
+  };
+  const auto classAt = [&](std::size_t i) {
+    return i < classes.size() ? classes[i] : -1;
+  };
+
+  std::size_t runStart = 0;
+  int runClass = classAt(0);
+  for (std::size_t i = 1; i + 1 < points.size(); ++i) {
+    const int current = classAt(i);
+    if (current == runClass) continue;
+    const std::vector<Vec2> run(points.begin() + runStart, points.begin() + i + 1);
+    drawWorldPolyline(run, camera, width, colorAt(runClass));
+    runStart = i;
+    runClass = current;
+  }
+  const std::vector<Vec2> run(points.begin() + runStart, points.end());
+  drawWorldPolyline(run, camera, width, colorAt(runClass));
+}
+
+void Renderer::drawHeadingArrow(Vec2 center, double headingDeg, float length,
+                                const Color& color) {
+  constexpr double kPi = 3.14159265358979323846;
+  const double radians = headingDeg * kPi / 180.0;
+  const float dx = static_cast<float>(std::sin(radians));
+  const float dy = static_cast<float>(-std::cos(radians));
+  const float px = -dy;  // screen-space perpendicular
+  const float py = dx;
+  const float cx = static_cast<float>(center.x);
+  const float cy = static_cast<float>(center.y);
+  const float baseX = cx + dx * length * 0.55F;
+  const float baseY = cy + dy * length * 0.55F;
+  const float halfWidth = length * 0.32F;
+  const std::vector<Vertex> vertices = {
+      {cx + dx * length, cy + dy * length},
+      {baseX + px * halfWidth, baseY + py * halfWidth},
+      {baseX - px * halfWidth, baseY - py * halfWidth},
+  };
+  drawSolid(vertices, color);
 }
 
 void Renderer::drawScreenPolyline(const std::vector<Vec2>& points, float width,
