@@ -97,3 +97,12 @@ add_executable(gme_core_tests tests/core_tests.cpp)
 target_link_libraries(gme_core_tests PRIVATE gme_core)
 target_compile_options(gme_core_tests PRIVATE -Wall -Wextra -Wpedantic)
 add_test(NAME gme_core_tests COMMAND gme_core_tests)
+
+# Headless HiL comparison harness: links gme_core (real HilClient /
+# MapRequestServer / CompareMode / hdmap loader) so the production code path is
+# exercised without the OpenGL window. Used for Docker<->Orin consistency runs.
+if(EXISTS "${HIL_TRANSPORT_ROOT}/include/hil_transport/transport.hpp")
+  add_executable(hil_compare_hub tools/hil_compare_hub.cpp)
+  target_link_libraries(hil_compare_hub PRIVATE gme_core Threads::Threads)
+  target_compile_options(hil_compare_hub PRIVATE -Wall -Wextra)
+endif()
