@@ -182,6 +182,12 @@ struct LocalOrigin {
 struct Document {
   int schemaVersion = 2;
   std::string name;
+  // HiL map metadata. ``sceneId`` and ``checksum`` are read from the
+  // ``.hdmap`` format (format_version: hil_map_v1) and recomputed on save so
+  // Docker / map editor / Orin can verify they loaded the same map. Empty for
+  // the legacy ``.yaml`` format.
+  std::string sceneId;
+  std::string checksum;
   ProjectInfo project;
   BasemapInfo basemap;
   LocalOrigin origin;

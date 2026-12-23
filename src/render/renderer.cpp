@@ -396,6 +396,42 @@ void Renderer::drawDocument(const Document& document, const Camera& camera,
     drawCircle(camera.worldToScreen(point), 6.0F, {0.30F, 1.0F, 0.55F, 0.95F});
   }
 
+  // HiL consistency compare overlay: draw the actual vehicle trajectory with
+  // per-segment colouring. Each segment is coloured red where its lateral
+  // deviation exceeds the threshold, green where it is within tolerance.
+  if (state.showCompare && !state.compareTrajectory.empty()) {
+    const auto& traj = state.compareTrajectory;
+    const auto& dev = state.compareLateralDev;
+    const double thr = state.compareThreshold;
+
+    // Build per-point class: 0 = within threshold (green), 1 = over (red).
+    std::vector<int> classes;
+    classes.reserve(traj.size());
+    for (size_t i = 0; i < traj.size(); ++i) {
+      double d = (i < dev.size()) ? std::abs(dev[i]) : 0.0;
+      classes.push_back(d > thr ? 1 : 0);
+    }
+
+    const Color green{0.25F, 0.95F, 0.45F, 0.85F};
+    const Color red{1.0F, 0.30F, 0.30F, 0.85F};
+    drawColoredRuns(traj, classes, camera, 2.5F, {green, red}, green);
+
+    // Draw a marker at the latest position, coloured by its local deviation.
+    if (!traj.empty()) {
+      const Vec2& last = traj.back();
+      double last_dev = (!dev.empty()) ? std::abs(dev.back()) : 0.0;
+      Color markerColor = (last_dev > thr) ? red : green;
+      drawCircle(camera.worldToScreen(last), 6.0F, markerColor);
+    }
+
+    // Draw perpendicular deviation ticks at sampled positions to visualise
+    // the magnitude and direction of the lateral offset.  Ticks are drawn
+    // every N points to avoid clutter; each tick extends from the actual
+    // position perpendicular to the local path tangent by the deviation
+    // amount (screen-space scaled for visibility).
+    drawDeviationTicks(traj, dev, thr, camera);
+  }
+
   if (state.boxSelecting) {
     const float x = std::min(state.boxX0, state.boxX1);
     const float y = std::min(state.boxY0, state.boxY1);
@@ -630,6 +666,58 @@ void Renderer::drawPanel(const std::string& text, float rightMargin, float topMa
   drawRect(x, y, panelWidth, panelHeight, {0.04F, 0.05F, 0.08F, 0.80F});
   drawTextBlock(text, x + padding, y + padding, pixelHeight,
                 {0.82F, 0.88F, 0.96F, 1.0F});
+}
+
+void Renderer::drawDeviationTicks(const std::vector<Vec2>& traj,
+                                  const std::vector<double>& lateral_dev,
+                                  double threshold, const Camera& camera) {
+  if (traj.size() < 2 || lateral_dev.empty()) return;
+
+  // Sample every N points to avoid visual clutter.  Adapt N to trajectory
+  // length so we get roughly 20-40 ticks regardless of point count.
+  const size_t n = traj.size();
+  const size_t step = std::max<size_t>(1, n / 30);
+
+  const Color tickColor{1.0F, 0.85F, 0.20F, 0.90F};  // yellow
+  const Color overColor{1.0F, 0.30F, 0.30F, 0.95F};  // red for over-threshold
+  const float tickHalfLen = 8.0F;  // screen pixels half-length for over-threshold
+  const float tickHalfLenSmall = 4.0F;
+
+  for (size_t i = 0; i < n; i += step) {
+    if (i >= lateral_dev.size()) break;
+
+    const Vec2& p = traj[i];
+    const double dev = lateral_dev[i];
+    const bool over = (std::abs(dev) > threshold);
+
+    // Compute local tangent from neighbouring points (screen space).
+    size_t prev = (i > 0) ? i - 1 : i;
+    size_t next = (i + 1 < n) ? i + 1 : i;
+    Vec2 sp = camera.worldToScreen(traj[prev]);
+    Vec2 sn = camera.worldToScreen(traj[next]);
+    Vec2 sc = camera.worldToScreen(p);
+    float dx = sn.x - sp.x;
+    float dy = sn.y - sp.y;
+    float len = std::sqrt(dx * dx + dy * dy);
+    if (len < 1e-3f) continue;
+    // Perpendicular (normal) direction in screen space.
+    float nx = -dy / len;
+    float ny = dx / len;
+
+    // Scale the tick length: base on deviation magnitude, clamped.
+    float halfLen = over ? tickHalfLen : tickHalfLenSmall;
+    float devScale = std::min(3.0F, static_cast<float>(std::abs(dev) * 10.0F));
+    halfLen *= devScale;
+
+    // Draw tick from actual position outward in the direction of deviation.
+    // Sign of dev determines which side of the path the vehicle is on.
+    float sign = (dev >= 0.0) ? 1.0F : -1.0F;
+    Vec2 a = {sc.x + nx * halfLen * sign, sc.y + ny * halfLen * sign};
+    Vec2 b = {sc.x - nx * halfLen * sign * 0.3F, sc.y - ny * halfLen * sign * 0.3F};
+
+    std::vector<Vec2> screenLine = {a, b};
+    drawScreenPolyline(screenLine, over ? 2.0F : 1.2F, over ? overColor : tickColor);
+  }
 }
 
 }  // namespace gme::render

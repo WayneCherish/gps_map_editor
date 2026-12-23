@@ -214,6 +214,8 @@ std::vector<std::string> splitFlow(const std::string& inner, char delim) {
   return out;
 }
 
+YNode parseInline(const std::string& text);
+
 YNode parseFlowMap(const std::string& text) {
   YNode node;
   node.type = YNode::Map;
@@ -240,10 +242,13 @@ YNode parseFlowSeq(const std::string& text) {
   if (open == std::string::npos || close == std::string::npos || close <= open) return node;
   const std::string inner = text.substr(open + 1, close - open - 1);
   for (const std::string& part : splitFlow(inner, ',')) {
-    YNode value;
-    value.type = YNode::Scalar;
-    value.scalar = unquote(io_detail::trim(part));
-    if (!value.scalar.empty()) node.seq.push_back(std::move(value));
+    const std::string trimmed = io_detail::trim(part);
+    if (trimmed.empty()) continue;
+    // Elements may themselves be flow maps/sequences (e.g. points as
+    // `[{x: 1, y: 2}, {x: 3, y: 4}]`). Recurse so a flow sequence of maps
+    // parses into Map nodes the same way a block sequence would; bare scalars
+    // fall through parseInline to a Scalar node.
+    node.seq.push_back(parseInline(trimmed));
   }
   return node;
 }
@@ -313,7 +318,20 @@ YNode parseSeq(const std::vector<RawLine>& lines, std::size_t& index, int indent
       if (!entry.first.empty()) {
         YNode mapNode;
         mapNode.type = YNode::Map;
-        mapNode.map.emplace_back(entry.first, parseInline(io_detail::trim(entry.second)));
+        std::string firstValue = io_detail::trim(entry.second);
+        if (!firstValue.empty()) {
+          mapNode.map.emplace_back(entry.first, parseInline(firstValue));
+        } else if (index < lines.size() && lines[index].indent > indent) {
+          // The sequence item begins with a mapping key whose value is a nested
+          // block (e.g. "- track:" followed by indented "latitude:/longitude:").
+          // parseInline("") would yield an empty scalar and leave the nested
+          // block unconsumed, corrupting index tracking for every sibling key
+          // that follows (such as the segment "points:"). Recurse instead so the
+          // nested content is parsed and the parser advances past it.
+          mapNode.map.emplace_back(entry.first, parseNode(lines, index, indent));
+        } else {
+          mapNode.map.emplace_back(entry.first, YNode{});
+        }
         const YNode more = parseMapEntries(lines, index, contentIndent);
         for (auto& kv : more.map) mapNode.map.push_back(std::move(kv));
         value = std::move(mapNode);
@@ -489,6 +507,11 @@ Document readYaml(const std::filesystem::path& path) {
   document.schemaVersion = 2;
   document.name = asString(findKey(root, "name"));
   document.filePath = path;
+
+  // HiL .hdmap metadata (format_version: hil_map_v1). Absent in the legacy
+  // .yaml format, in which case sceneId/checksum stay empty.
+  document.sceneId = asString(findKey(root, "scene_id"));
+  document.checksum = asString(findKey(root, "checksum"));
 
   if (const YNode* projection = findKey(root, "projection")) {
     if (const YNode* origin = findKey(*projection, "origin")) {
@@ -766,7 +789,26 @@ void writeYaml(const Document& document, const std::filesystem::path& path) {
   std::ostringstream out;
   out << std::setprecision(std::numeric_limits<double>::max_digits10);
 
-  out << "format_version: \"1.0\"\n";
+  // .hdmap files carry the HiL metadata block; legacy .yaml files keep the
+  // original format_version: "1.0" header so existing tooling is unaffected.
+  const std::string ext = io_detail::lowercase(path.extension().string());
+  const bool isHdmap = (ext == ".hdmap");
+  if (isHdmap) {
+    out << "format_version: hil_map_v1\n";
+    const std::string sceneId = output.sceneId.empty()
+                                    ? (output.project.id.empty()
+                                           ? path.stem().string()
+                                           : output.project.id)
+                                    : output.sceneId;
+    out << "scene_id: " << yamlScalar(sceneId) << '\n';
+    // Checksum is preserved as-is (not recomputed on save) so that a stale
+    // value after an edit is a useful signal that three-way sync is needed.
+    if (!output.checksum.empty()) {
+      out << "checksum: " << yamlScalar(output.checksum) << '\n';
+    }
+  } else {
+    out << "format_version: \"1.0\"\n";
+  }
   out << "name: " << yamlScalar(documentName(output)) << '\n';
 
   out << "project:\n";

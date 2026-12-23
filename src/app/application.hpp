@@ -1,13 +1,16 @@
 #pragma once
 
 #include "core/align.hpp"
+#include "core/compare_mode.hpp"
 #include "core/document.hpp"
 #include "core/history.hpp"
+#include "io/hil_client.hpp"
 #include "render/camera.hpp"
 #include "render/renderer.hpp"
 
 #include <GLFW/glfw3.h>
 
+#include <memory>
 #include <set>
 #include <string>
 #include <vector>
@@ -100,6 +103,10 @@ class Application {
   void updateAlignmentPreview();
   void applyAlignment();
 
+  // Build GLOBAL_TRAJ + MAP_META from the current document's active lane and
+  // send them to the requester (Orin). Called from the MapRequestServer callback.
+  bool sendGlobalTrajAndMapMeta(const std::string& target_ip, uint16_t target_port);
+
   GLFWwindow* window_ = nullptr;
   render::Renderer renderer_;
   render::Camera camera_;
@@ -132,6 +139,13 @@ class Application {
   bool showOtherRoutes_ = true;
   bool showGuidance_ = false;
   bool showSpeedProfile_ = false;
+  // HiL consistency compare mode: toggle with 'C', start UDP listener with
+  // :hil <port>. Rendered as reference lane + received vehicle-state history.
+  bool showCompare_ = false;
+  std::unique_ptr<CompareMode> compareMode_;
+  std::unique_ptr<HilClient> hilClient_;
+  std::unique_ptr<MapRequestServer> mapRequestServer_;
+  std::string compareStatus_;
   std::string message_;
   std::string error_;
   std::string statusText_;

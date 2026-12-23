@@ -24,7 +24,9 @@ Document openDocument(const std::filesystem::path& path, std::int64_t osmLaneId)
     if (ext == ".csv") return readCsv(path);
     if (ext == ".geojson" || ext == ".json") return readGeoJson(path);
     if (ext == ".osm") return readOsm(path, osmLaneId);
-    if (ext == ".yaml" || ext == ".yml") return readYaml(path);
+    // .hdmap is the HiL format (format_version: hil_map_v1); it is YAML
+    // content with extra metadata fields, so the same reader handles it.
+    if (ext == ".yaml" || ext == ".yml" || ext == ".hdmap") return readYaml(path);
   } catch (const std::exception& error) {
     throw std::runtime_error("cannot open document " + path.string() + ": " + error.what());
   }
@@ -46,7 +48,7 @@ void saveDocument(const Document& document, const std::filesystem::path& path) {
       writeOsm(document, path);
       return;
     }
-    if (ext == ".yaml" || ext == ".yml") {
+    if (ext == ".yaml" || ext == ".yml" || ext == ".hdmap") {
       writeYaml(document, path);
       return;
     }

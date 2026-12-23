@@ -3,6 +3,8 @@ build/
 build-debug/
 build-*/
 cmake-build-*/
+tests/compare_mode_test
+tests/hil_client_test
 
 # Local third-party dependency tree (cmake + prebuilt libs)
 .deps/

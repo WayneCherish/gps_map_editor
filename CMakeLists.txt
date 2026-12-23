@@ -28,17 +28,36 @@ add_library(gme_core
   src/core/geo.cpp
   src/core/geometry.cpp
   src/core/guidance.cpp
+  src/core/compare_mode.cpp
   src/io/csv_io.cpp
   src/io/geojson_io.cpp
   src/io/osm_io.cpp
   src/io/yaml_io.cpp
   src/io/io_internal.cpp
   src/io/document_io.cpp
+  src/io/hil_client.cpp
 )
 target_include_directories(gme_core PUBLIC
   "${CMAKE_CURRENT_SOURCE_DIR}/src"
   "${STB_INCLUDE_DIR}"
 )
+
+# HiL consistency-compare mode reuses the single-sourced transport/protocol
+# from the sibling local-rtk/hil_transport package (no copy-drift). When the
+# package is absent the compare mode is compiled out and the editor behaves
+# exactly as before.
+set(HIL_TRANSPORT_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../../../local-rtk/hil_transport")
+if(EXISTS "${HIL_TRANSPORT_ROOT}/include/hil_transport/transport.hpp")
+  message(STATUS "HiL compare mode: using hil_transport at ${HIL_TRANSPORT_ROOT}")
+  target_include_directories(gme_core PUBLIC "${HIL_TRANSPORT_ROOT}/include")
+  target_compile_definitions(gme_core PUBLIC GME_ENABLE_COMPARE_MODE=1)
+  # Compile the transport source directly so we do not depend on a prebuilt
+  # .a that may target a different toolchain.
+  target_sources(gme_core PRIVATE "${HIL_TRANSPORT_ROOT}/src/udp_transport.cpp")
+else()
+  message(WARNING "HiL compare mode: hil_transport not found; compare mode disabled")
+endif()
+
 target_link_libraries(gme_core PUBLIC
   pugixml::pugixml
   nlohmann_json::nlohmann_json

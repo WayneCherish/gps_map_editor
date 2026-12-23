@@ -38,6 +38,19 @@ struct RenderState {
   std::vector<Vec2> alignPreview;
   std::vector<Vec2> alignTrackPoints;
   std::vector<Vec2> alignMapPoints;
+
+  // HiL consistency compare overlay: actual vehicle trajectory (Web Mercator)
+  // drawn over the reference lane, with deviation metrics in the status bar.
+  bool showCompare = false;
+  std::vector<Vec2> compareTrajectory;
+  // Per-point lateral deviation (signed, metres) matching compareTrajectory.
+  // Used for per-segment colouring: red where |dev| > threshold, green otherwise.
+  std::vector<double> compareLateralDev;
+  double compareThreshold = 0.1;
+  bool compareMetricsValid = false;
+  double compareLateralRms = 0.0;
+  double compareLateralMax = 0.0;
+  bool comparePass = false;
 };
 
 class Renderer {
@@ -83,6 +96,9 @@ class Renderer {
                        const Camera& camera, float width,
                        const std::vector<Color>& palette, const Color& fallback);
   void drawHeadingArrow(Vec2 center, double headingDeg, float length, const Color& color);
+  void drawDeviationTicks(const std::vector<Vec2>& traj,
+                          const std::vector<double>& lateral_dev,
+                          double threshold, const Camera& camera);
   void drawScreenPolyline(const std::vector<Vec2>& points, float width,
                           const Color& color);
   void drawCircle(Vec2 center, float radius, const Color& color);

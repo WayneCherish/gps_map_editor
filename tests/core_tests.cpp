@@ -605,6 +605,46 @@ void testYamlProjectMetadata() {
   std::filesystem::remove_all(directory, error);
 }
 
+void testHdmapRoundTrip() {
+  const std::filesystem::path directory = temporaryDirectory();
+  gme::Document document;
+  document.name = "hdmap_test";
+  document.sceneId = "test_scene_001";
+  document.checksum = "sha256:abcdef1234567890";
+  document.origin = {31.2304, 121.4737, 4.0, true};
+
+  gme::Lane lane;
+  lane.name = "test_lane";
+  lane.centerline = {enuPoint(0.0, 0.0, document.origin),
+                     enuPoint(10.0, 0.0, document.origin)};
+  document.routes = {lane};
+  gme::recomputeDerived(document);
+
+  // Write as .hdmap
+  const auto hdmapPath = directory / "test.hdmap";
+  gme::writeYaml(document, hdmapPath);
+  const gme::Document loaded = gme::readYaml(hdmapPath);
+
+  check(loaded.sceneId == "test_scene_001", "hdmap scene_id preserved");
+  check(loaded.checksum == "sha256:abcdef1234567890", "hdmap checksum preserved");
+  check(loaded.routes.size() == 1, "hdmap keeps routes");
+  check(loaded.routes[0].centerline.size() == 2, "hdmap keeps points");
+
+  // Write as .yaml (legacy format) — should NOT include hdmap metadata
+  const auto yamlPath = directory / "test.yaml";
+  gme::writeYaml(document, yamlPath);
+  const gme::Document yamlLoaded = gme::readYaml(yamlPath);
+  check(yamlLoaded.sceneId.empty(), "yaml does not write scene_id");
+  check(yamlLoaded.checksum.empty(), "yaml does not write checksum");
+
+  // openDocument dispatches .hdmap
+  const gme::Document opened = gme::openDocument(hdmapPath);
+  check(opened.sceneId == "test_scene_001", "openDocument dispatches hdmap");
+
+  std::error_code error;
+  std::filesystem::remove_all(directory, error);
+}
+
 void testLoadRtkSampleYaml() {
   const std::filesystem::path mapsDir =
       "/home/wayne/.cache/awtest/ws/autoware/src/local-rtk/rtk_demos/maps";
@@ -1067,6 +1107,7 @@ int main() {
   testUploadedSample();
   testYamlRoundTrip();
   testYamlProjectMetadata();
+  testHdmapRoundTrip();
   testLoadRtkSampleYaml();
 
   if (failures == 0) {

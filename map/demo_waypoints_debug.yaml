@@ -46,7 +46,7 @@ pois:
 segments:
 - id: egress_parking
   direction: forward
-  speed_limit_mps: 1.0
+  speed_limit_mps: 6.0
   frame: local
   points:
   - x: -323.931082
@@ -145,7 +145,7 @@ segments:
     y: 88.568543
 - id: center_stabilize
   direction: forward
-  speed_limit_mps: 1.5
+  speed_limit_mps: 6.0
   frame: local
   points:
   - x: -318.931082
@@ -164,7 +164,7 @@ segments:
     y: 88.568543
 - id: merge_right
   direction: forward
-  speed_limit_mps: 1.5
+  speed_limit_mps: 6.0
   frame: local
   points:
   - x: -288.931082
@@ -458,7 +458,7 @@ segments:
     y: 85.568543
 - id: main_curve
   direction: forward
-  speed_limit_mps: 1.5
+  speed_limit_mps: 6.0
   frame: local
   points:
   - x: 231.068918
@@ -555,7 +555,7 @@ segments:
     y: 35.568543
 - id: main_s_curve
   direction: forward
-  speed_limit_mps: 2.0
+  speed_limit_mps: 6.0
   frame: local
   points:
   - x: 281.068918
@@ -654,7 +654,7 @@ segments:
     y: -77.568543
 - id: main_right_angle
   direction: forward
-  speed_limit_mps: 0.8
+  speed_limit_mps: 6.0
   frame: local
   points:
   - x: 327.931833
@@ -1048,7 +1048,7 @@ segments:
     y: -85.568543
 - id: gate_entry
   direction: forward
-  speed_limit_mps: 1.0
+  speed_limit_mps: 6.0
   frame: local
   points:
   - x: -180.068167
@@ -1151,7 +1151,7 @@ segments:
     y: -65.568543
 - id: yard_entry
   direction: forward
-  speed_limit_mps: 1.0
+  speed_limit_mps: 6.0
   frame: local
   points:
   - x: -188.068167
@@ -1248,7 +1248,7 @@ segments:
     y: -60.568543
 - id: yard_loop
   direction: forward
-  speed_limit_mps: 1.0
+  speed_limit_mps: 6.0
   frame: local
   points:
   - x: -183.068167
@@ -1273,7 +1273,7 @@ segments:
     y: -60.568543
 - id: yard_to_exit
   direction: forward
-  speed_limit_mps: 1.0
+  speed_limit_mps: 6.0
   frame: local
   points:
   - x: -183.068167
@@ -1370,7 +1370,7 @@ segments:
     y: -65.568543
 - id: gate_exit
   direction: forward
-  speed_limit_mps: 1.0
+  speed_limit_mps: 6.0
   frame: local
   points:
   - x: -178.068167
@@ -1473,7 +1473,7 @@ segments:
     y: -88.568543
 - id: return_merge
   direction: forward
-  speed_limit_mps: 2.0
+  speed_limit_mps: 6.0
   frame: local
   points:
   - x: -170.068167
@@ -1683,7 +1683,7 @@ segments:
     y: -91.568543
 - id: return_right_angle
   direction: forward
-  speed_limit_mps: 0.8
+  speed_limit_mps: 6.0
   frame: local
   points:
   - x: 319.933255
@@ -1870,7 +1870,7 @@ segments:
     y: -77.473630
 - id: return_s_curve
   direction: forward
-  speed_limit_mps: 2.0
+  speed_limit_mps: 6.0
   frame: local
   points:
   - x: 333.931082
@@ -1969,7 +1969,7 @@ segments:
     y: 35.671869
 - id: return_curve
   direction: forward
-  speed_limit_mps: 1.5
+  speed_limit_mps: 6.0
   frame: local
   points:
   - x: 287.068028
@@ -2273,7 +2273,7 @@ segments:
     y: 91.568543
 - id: return_arrival
   direction: forward
-  speed_limit_mps: 2.0
+  speed_limit_mps: 6.0
   frame: local
   points:
   - x: -268.931082
@@ -2376,7 +2376,7 @@ segments:
     y: 88.568543
 - id: parking_turnaround
   direction: forward
-  speed_limit_mps: 1.0
+  speed_limit_mps: 6.0
   frame: local
   points:
   - x: -328.931082
@@ -2661,7 +2661,7 @@ segments:
     y: 83.568543
 - id: reverse_parking
   direction: reverse
-  speed_limit_mps: 0.5
+  speed_limit_mps: 6.0
   frame: local
   points:
   - x: -323.931082

@@ -3,6 +3,7 @@
 #include "core/geo.hpp"
 #include "core/geometry.hpp"
 #include "io/document_io.hpp"
+#include <hil_transport/codec.hpp>
 
 #include <GL/glew.h>
 
@@ -14,6 +15,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <ctime>
+#include <cstring>
 #include <filesystem>
 #include <sstream>
 #include <thread>
@@ -165,6 +167,7 @@ int Application::run(int argc, char** argv) {
     renderState_.showOtherRoutes = showOtherRoutes_;
     renderState_.showGuidance = showGuidance_;
     renderState_.showSpeedProfile = showSpeedProfile_;
+    renderState_.showCompare = showCompare_;
     renderState_.selectedNodes.assign(selection_.begin(), selection_.end());
     renderState_.selectedNode = selection_.empty() ? -1 : *selection_.begin();
     renderState_.boxSelecting = boxSelecting_;
@@ -187,6 +190,44 @@ int Application::run(int argc, char** argv) {
       }
       if (alignTrackNode_ >= 0) {
         renderState_.alignTrackPoints.push_back(toMercator(alignPendingTrack_));
+      }
+    }
+
+    // HiL compare mode: feed received vehicle states into the render state so
+    // the renderer can draw the actual trajectory over the reference lane.
+    renderState_.compareTrajectory.clear();
+    renderState_.compareLateralDev.clear();
+    renderState_.compareMetricsValid = false;
+    if (showCompare_ && compareMode_ && compareMode_->hasStates()) {
+      auto states = compareMode_->getRecentStates(2000);
+      renderState_.compareTrajectory.reserve(states.size());
+      renderState_.compareLateralDev.reserve(states.size());
+      for (const auto& s : states) {
+        // Convert ENU (x=east, y=north) to Web Mercator for overlay.
+        // The document origin defines the ENU frame; if absent, skip.
+        if (document_.origin.valid) {
+          GeodeticPoint geo;
+          geo.latitudeDeg = document_.origin.latitudeDeg;
+          geo.longitudeDeg = document_.origin.longitudeDeg;
+          EnuPoint enu;
+          enu.east = s.x;
+          enu.north = s.y;
+          enu.up = 0.0;
+          auto merc = gme::geodeticToWebMercator(
+              gme::enuToGeodetic(enu, document_.origin));
+          renderState_.compareTrajectory.push_back({merc.x, merc.y});
+          // Compute per-point lateral deviation for per-segment colouring.
+          auto lat = compareMode_->projectState(s);
+          renderState_.compareLateralDev.push_back(lat.value_or(0.0));
+        }
+      }
+      if (!renderState_.compareTrajectory.empty()) {
+        auto metrics = compareMode_->computeMetrics();
+        renderState_.compareMetricsValid = true;
+        renderState_.compareLateralRms = metrics.lateral_rms;
+        renderState_.compareLateralMax = metrics.lateral_max;
+        renderState_.comparePass = metrics.pass;
+        renderState_.compareThreshold = metrics.threshold_m;
       }
     }
 
@@ -419,6 +460,13 @@ void Application::handleKey(int key, int action, int mods) {
                      : "speed profile off";
       error_.clear();
       break;
+    case GLFW_KEY_C:
+      showCompare_ = !showCompare_;
+      message_ = showCompare_
+                     ? "HiL compare mode on: :hil <port> to start UDP listener"
+                     : "HiL compare mode off";
+      error_.clear();
+      break;
     case GLFW_KEY_A:
       startAlignment();
       break;
@@ -596,7 +644,12 @@ void Application::savePath(const std::string& path) {
 void Application::executeCommand(const std::string& command) {
   const std::vector<std::string> tokens = splitWhitespace(command);
   if (tokens.empty()) return;
-  const std::string name = lowercase(tokens[0]);
+  std::string rawName = tokens[0];
+  // The UI prompt shows ":" while keeping command bodies colon-free, but users
+  // often type the documented command form (`:hil start 15500`) verbatim.
+  // Accept both forms by normalising a leading colon in the first token.
+  if (!rawName.empty() && rawName.front() == ':') rawName.erase(rawName.begin());
+  const std::string name = lowercase(rawName);
   const Lane before = document_.lane();
   const GuidanceOptions optionsBefore = document_.guidanceOptions;
   bool laneChanged = false;
@@ -911,6 +964,183 @@ void Application::executeCommand(const std::string& command) {
       return;
     } else if (name == "track") {
       message_ = trackText();
+      return;
+    } else if (name == "hil") {
+      // :hil start <port>          — start UDP listener for HiL compare mode
+      // :hil stop                  — stop the listener
+      // :hil status                — show packet count + deviation metrics
+      // :hil threshold <m>         — set lateral PASS/FAIL threshold (meters)
+      // :hil publish-map <ip> [p]  — broadcast MAP_META (scene_id+checksum) so
+      //                              Orin/gateway verify they loaded the same map
+      if (tokens.size() < 2) {
+        throw std::runtime_error(
+            "usage: :hil start <port> | :hil stop | :hil status | :hil threshold <m> | "
+            ":hil publish-map <ip> [port]");
+      }
+      const std::string sub = lowercase(tokens[1]);
+      if (sub == "publish-map") {
+        if (tokens.size() < 3) {
+          throw std::runtime_error("usage: :hil publish-map <target_ip> [port]");
+        }
+        if (document_.checksum.empty()) {
+          throw std::runtime_error(
+              "current map has no checksum; open a .hdmap file (format hil_map_v1) first");
+        }
+        const std::string target_ip = tokens[2];
+        uint16_t port = (tokens.size() >= 4)
+                            ? static_cast<uint16_t>(std::stoi(tokens[3]))
+                            : static_cast<uint16_t>(5500);
+        MapMetaSender sender;
+        if (!sender.sendOnce(target_ip, port, document_.sceneId, document_.checksum)) {
+          throw std::runtime_error("MAP_META send failed: " + sender.lastError());
+        }
+        std::ostringstream oss;
+        oss << "MAP_META sent to " << target_ip << ":" << port
+            << " | scene_id: " << document_.sceneId
+            << " | checksum: " << document_.checksum;
+        message_ = oss.str();
+      } else if (sub == "start") {
+        if (tokens.size() < 3) {
+          throw std::runtime_error("usage: :hil start <port>  (starts VEHICLE_STATE listener on <port>, MapRequestServer on <port+1>)");
+        }
+        uint16_t port = static_cast<uint16_t>(std::stoi(tokens[2]));
+        hilClient_ = std::make_unique<HilClient>();
+        compareMode_ = std::make_unique<CompareMode>();
+        // Set reference from current lane
+        compareMode_->setReferenceFromLane(document_.lane());
+        if (!hilClient_->start(port, [this](const HilVehicleState& state) {
+              compareMode_->pushState(state);
+            })) {
+          throw std::runtime_error("HilClient start failed: " + hilClient_->lastError());
+        }
+        showCompare_ = true;
+
+        // Also start MapRequestServer on port+1 to respond to Orin's MAP_REQUEST
+        // with GLOBAL_TRAJ + MAP_META.
+        uint16_t map_port = static_cast<uint16_t>(port + 1);
+        mapRequestServer_ = std::make_unique<MapRequestServer>();
+        if (!mapRequestServer_->start(map_port,
+            [this](const std::string& requester_ip, uint16_t requester_port,
+                   uint32_t request_id) -> bool {
+              return sendGlobalTrajAndMapMeta(requester_ip, requester_port);
+            })) {
+          // Non-fatal: HilClient is already running. Warn but don't abort.
+          mapRequestServer_.reset();
+          message_ = "HiL UDP listener on port " + std::to_string(port) +
+                     "; WARNING: MapRequestServer on port " + std::to_string(map_port) +
+                     " failed: (Orin MAP_REQUEST will not be answered)";
+          return;
+        }
+
+        {
+          std::ostringstream oss;
+          oss << "HiL started: VEHICLE_STATE on port " << port
+              << ", MapRequestServer on port " << map_port;
+          message_ = oss.str();
+        }
+      } else if (sub == "stop") {
+        if (hilClient_) {
+          hilClient_->stop();
+          hilClient_.reset();
+          if (mapRequestServer_) {
+            mapRequestServer_->stop();
+            mapRequestServer_.reset();
+          }
+          message_ = "HiL UDP listener + MapRequestServer stopped";
+        } else {
+          message_ = "HiL listener not running";
+        }
+      } else if (sub == "threshold") {
+        if (tokens.size() < 3) {
+          throw std::runtime_error("usage: :hil threshold <meters>");
+        }
+        double th = 0.0;
+        try {
+          th = std::stod(tokens[2]);
+        } catch (const std::exception&) {
+          throw std::runtime_error("invalid threshold: " + tokens[2]);
+        }
+        if (th <= 0.0 || th > 100.0) {
+          throw std::runtime_error("threshold must be in (0, 100] meters");
+        }
+        if (!compareMode_) {
+          throw std::runtime_error("HiL not started; run :hil start <port> first");
+        }
+        compareMode_->setThreshold(th);
+        std::ostringstream oss;
+        oss << std::fixed << std::setprecision(3);
+        oss << "HiL lateral threshold set to " << th << " m";
+        if (compareMode_->hasStates()) {
+          const auto metrics = compareMode_->computeMetrics();
+          oss << " (current RMS " << metrics.lateral_rms << " m -> "
+              << (metrics.pass ? "PASS" : "FAIL") << ")";
+        }
+        message_ = oss.str();
+      } else if (sub == "status") {
+        if (hilClient_ && hilClient_->isRunning()) {
+          std::ostringstream oss;
+          oss << "HiL: " << hilClient_->receivedCount() << " packets, last seq "
+              << hilClient_->lastSeq();
+          if (compareMode_ && compareMode_->hasStates()) {
+            const auto states = compareMode_->getRecentStates(2000);
+            double minX = states.front().x;
+            double maxX = states.front().x;
+            double minY = states.front().y;
+            double maxY = states.front().y;
+            for (const auto& state : states) {
+              minX = std::min(minX, state.x);
+              maxX = std::max(maxX, state.x);
+              minY = std::min(minY, state.y);
+              maxY = std::max(maxY, state.y);
+            }
+            oss << " | states " << states.size();
+            oss << " ENU x[" << minX << "," << maxX << "] y[" << minY << "," << maxY << "]";
+            auto metrics = compareMode_->computeMetrics();
+            oss << std::fixed << std::setprecision(3);
+            oss << " | lat RMS " << metrics.lateral_rms
+                << " max " << metrics.lateral_max
+                << " | hdg RMS " << metrics.heading_rms_rad << " rad"
+                << " | thr " << metrics.threshold_m << " m";
+            oss << (metrics.pass ? " PASS" : " FAIL");
+          }
+          message_ = oss.str();
+        } else {
+          message_ = "HiL listener not running; use :hil start <port>";
+        }
+        // Append MapRequestServer stats if running.
+        if (mapRequestServer_ && mapRequestServer_->isRunning()) {
+          std::ostringstream oss2;
+          oss2 << " | MapReqServer: " << mapRequestServer_->requestCount() << " requests";
+          if (message_.empty()) {
+            message_ = oss2.str();
+          } else {
+            message_ += oss2.str();
+          }
+        }
+      } else {
+        throw std::runtime_error("unknown :hil subcommand: " + sub);
+      }
+      return;
+    } else if (name == "map") {
+      // :map fingerprint — show .hdmap metadata (scene_id, checksum, format)
+      if (tokens.size() < 2 || tokens[1] != "fingerprint") {
+        throw std::runtime_error("usage: :map fingerprint");
+      }
+      std::ostringstream oss;
+      oss << "map: " << (document_.filePath.empty() ? "(unsaved)" : document_.filePath.string());
+      oss << " | format: "
+          << (document_.checksum.empty() ? "legacy yaml" : "hil_map_v1");
+      if (!document_.sceneId.empty()) {
+        oss << " | scene_id: " << document_.sceneId;
+      }
+      if (!document_.checksum.empty()) {
+        oss << " | checksum: " << document_.checksum;
+      }
+      oss << " | routes: " << document_.routes.size();
+      std::size_t totalPoints = 0;
+      for (const auto& route : document_.routes) totalPoints += route.centerline.size();
+      oss << " | points: " << totalPoints;
+      message_ = oss.str();
       return;
     } else if (name == "help") {
       showHelp_ = true;
@@ -1465,6 +1695,108 @@ void Application::stitchAllRoutes() {
 
 void Application::resetHistory() { history_.reset(document_.lane()); }
 
+bool Application::sendGlobalTrajAndMapMeta(const std::string& target_ip,
+                                            uint16_t target_port) {
+  const Lane& lane = document_.lane();
+  const auto& cl = lane.centerline;
+  if (cl.size() < 2) {
+    return false;  // not enough points to build a trajectory
+  }
+
+  // Compute ENU coordinates relative to document origin.
+  // Also compute heading (azimuth) and speed from guidance.
+  const LocalOrigin& origin = document_.origin;
+  if (!origin.valid) {
+    return false;  // no valid origin for ENU conversion
+  }
+
+  // Build GLOBAL_TRAJ payload.
+  hil_transport::HilGlobalTraj gh{};
+  gh.count = static_cast<uint32_t>(cl.size());
+  gh.interval_m = 0.0;  // not meaningful for map editor output; Orin computes spacing
+
+  size_t payload_size = sizeof(gh) + cl.size() * sizeof(hil_transport::HilTrajPoint);
+  std::vector<uint8_t> payload(payload_size);
+  std::memcpy(payload.data(), &gh, sizeof(gh));
+
+  uint8_t* ptr = payload.data() + sizeof(gh);
+  double prev_e = 0, prev_n = 0;
+  for (size_t i = 0; i < cl.size(); ++i) {
+    hil_transport::HilTrajPoint pt{};
+    // Convert geodetic -> ENU
+    GeodeticPoint geo;
+    geo.latitudeDeg = cl[i].latitudeDeg;
+    geo.longitudeDeg = cl[i].longitudeDeg;
+    EnuPoint enu = geodeticToEnu(geo, origin);
+    pt.x = enu.east;
+    pt.y = enu.north;
+    // theta from guidance heading (degrees clockwise from north -> radians CCW from east)
+    if (i < lane.guidance.size()) {
+      double heading_deg = lane.guidance[i].headingDeg;
+      // Convert compass heading (CW from north) to math angle (CCW from east)
+      pt.theta = (90.0 - heading_deg) * M_PI / 180.0;
+      // Speed from guidance
+      pt.v = lane.guidance[i].speedLimitKph / 3.6;  // kph -> m/s
+    } else {
+      pt.theta = 0.0;
+      pt.v = 0.0;
+    }
+    pt.delta = 0.0;
+    pt.t = 0.0;
+    pt.gear_reverse = (lane.direction == LaneDirection::Backward) ? 1 : 0;
+    std::memcpy(ptr, &pt, sizeof(pt));
+    ptr += sizeof(pt);
+    prev_e = enu.east;
+    prev_n = enu.north;
+  }
+
+  // Send GLOBAL_TRAJ via UDP.
+  hil_transport::TransportConfig config;
+  config.local_ip = "0.0.0.0";
+  config.local_port = 0;  // ephemeral
+  config.peer_ip = target_ip;
+  config.peer_port = target_port;
+  config.source_id = 3;  // map editor
+  hil_transport::UdpTransport transport(config);
+  if (!transport.is_open()) {
+    return false;
+  }
+
+  auto now = std::chrono::system_clock::now().time_since_epoch();
+  auto ts_us = std::chrono::duration_cast<std::chrono::microseconds>(now).count();
+
+  // Send GLOBAL_TRAJ (msg_type=1)
+  auto traj_hdr = hil_transport::make_header(hil_transport::MsgType::GLOBAL_TRAJ, 3, 0, ts_us);
+  traj_hdr.payload_len = static_cast<uint16_t>(payload.size());
+  if (!transport.send(traj_hdr, payload.data(), payload.size())) {
+    transport.close();
+    return false;
+  }
+
+  // Send MAP_META (msg_type=9)
+  if (!document_.checksum.empty()) {
+    hil_transport::HilMapMeta meta{};
+    meta.scene_id_len = static_cast<uint32_t>(document_.sceneId.size());
+    meta.checksum_len = static_cast<uint32_t>(document_.checksum.size());
+    meta.timestamp_us = ts_us;
+
+    std::vector<uint8_t> meta_payload(sizeof(meta) + document_.sceneId.size() +
+                                       document_.checksum.size());
+    std::memcpy(meta_payload.data(), &meta, sizeof(meta));
+    std::memcpy(meta_payload.data() + sizeof(meta), document_.sceneId.data(),
+                document_.sceneId.size());
+    std::memcpy(meta_payload.data() + sizeof(meta) + document_.sceneId.size(),
+                document_.checksum.data(), document_.checksum.size());
+
+    auto meta_hdr = hil_transport::make_header(hil_transport::MsgType::MAP_META, 3, 1, ts_us);
+    meta_hdr.payload_len = static_cast<uint16_t>(meta_payload.size());
+    transport.send(meta_hdr, meta_payload.data(), meta_payload.size());
+  }
+
+  transport.close();
+  return true;
+}
+
 void Application::updateStatus() {
   const render::Vec2 world = camera_.screenToWorld(mouseToScreen(cursorX_, cursorY_));
   const GeodeticPoint cursor = webMercatorToGeodetic({world.x, world.y});
@@ -1566,6 +1898,8 @@ std::string Application::helpText() const {
          "F fit | B basemap | Ctrl+Z undo | Ctrl+Y redo\n"
          "G guidance overlay (heading arrows + 10 m lookahead) | "
          "K speed profile (curvature / limit colours)\n"
+         "C HiL compare mode: :hil start <port> | :hil stop | :hil status | :hil threshold <m> | "
+         ":hil publish-map <ip> [port]\n"
          "A two-point align: click track node, then matching map position, twice; "
          "Enter apply | T add 3rd point | Esc cancel\n"
          "1 stop | 2 gate | 3 berth-wait | 4 lc-start | 5 lc-end | 6 unload | 7 charge "
@@ -1576,13 +1910,15 @@ std::string Application::helpText() const {
          ":set lookahead=10 curve_span=4 lat_acc=1.0 (blank :set shows values) | "
          ":point origin=<kph|clear> max=<kph|clear> (blank :point shows values) | "
          ":dedup distance=0.05 | :resample spacing=1.0 | :smooth iterations=2 | "
-         ":lane <id>";
+         ":lane <id> | :hil start <port> | :hil stop | :hil status | :hil threshold <m> | "
+         ":hil publish-map <ip> [port] | "
+         ":map fingerprint";
 }
 
 std::string Application::shortcutText() const {
   return "1 stop  2 gate  3 berth-wait  4 lc-start  5 lc-end  6 unload  7 charge\n"
          "[ ] route prev/next | Ctrl+Shift+O import | Ctrl+M stitch | R other routes\n"
-         "G heading+lookahead | K speed profile | B basemap | A two-point align\n"
+         "G heading+lookahead | K speed profile | C HiL compare | B basemap | A align\n"
          "mouse wheel zoom | +/- zoom | right-drag pan | F fit | F1 help\n"
          "Ctrl+O open | Ctrl+S save | Ctrl+Shift+S save as | Ctrl+Z/Y undo/redo\n"
          "Del remove | : command line";
